@@ -1,9 +1,9 @@
-# Monster Halo（com.dsh.halo）APK 技术原理解析
+# Monster Halo（com.dsh.halo.pub）APK 技术原理解析
 
-> 说明：下文里的路径均为**仓库相对路径**（如 `app/`、`src/`、`docs/`）。文档写的是自用版实现，仓库公开的源码是对外版（`com.dsh.halo.pub`）+ 两个执行器源码。
+> 说明：下文里的路径均为**仓库相对路径**（如 `app/`、`src/`、`docs/`）。本文以对外版（包名 `com.dsh.halo.pub`、执行器 `halo_hook_pub`）为例。
 
-> 写于 2026-12-16 · 对应 versionName 20.4 / versionCode 204
-> 配套执行器：halo_hook17（v15 逻辑）
+> 写于 2026-12-16 · 对应 versionName 21.2 / versionCode 207
+> 配套执行器：halo_hook_pub（v15 逻辑）
 > 设备：iQOO 13（V2408A）
 
 ---
@@ -13,7 +13,7 @@
 **APK 是个纯参数面板，一个像素都不碰硬件。**
 
 它只做三件事：把用户在界面上的操作写进 `SharedPreferences`、读一个状态文件、画一张实时预览图。
-真正控制灯的是 root 侧那个 C 写的执行器 `halo_hook17`——它轮询 prefs、直接给 `/dev/vlight` 发 312 字节 ioctl、并用 ptrace 拦住官方 HAL 的 stop。
+真正控制灯的是 root 侧那个 C 写的执行器 `halo_hook_pub`——它轮询 prefs、直接给 `/dev/vlight` 发 312 字节 ioctl、并用 ptrace 拦住官方 HAL 的 stop。
 
 所以"APK 的实现原理"必须连执行器一起讲，否则只讲了一半。
 
@@ -23,7 +23,7 @@
 
 ```
 ┌─────────────────────────────────────────────────────┐
-│  com.dsh.halo（本 APK，普通 App，无 root）            │
+│  com.dsh.halo.pub（本 APK，普通 App，无 root）            │
 │                                                     │
 │  MainActivity                                        │
 │   ├─ 效果/颜色/速度/多段 UI                      │
@@ -31,13 +31,13 @@
 │   ├─ ColorPicker / HueWheel  四灯取色                 │
 │   └─ load()/save() → SharedPreferences               │
 │                                                     │
-│  写：/data/user/0/com.dsh.halo/shared_prefs/halo.xml │
+│  写：/data/user/0/com.dsh.halo.pub/shared_prefs/halo.xml │
 │  读：.../files/halo_status.json（判在线）             │
 └──────────────────────┬──────────────────────────────┘
                        │ 只有文件，没有 Binder/root
                        ▼
 ┌─────────────────────────────────────────────────────┐
-│  halo_hook17（root 原生进程，静态 aarch64）            │
+│  halo_hook_pub（root 原生进程，静态 aarch64）            │
 │                                                     │
 │  watcher 线程                                        │
 │    stat(prefs) 150ms → 变化 → 300ms 防抖 → 读 XML     │
@@ -113,13 +113,13 @@
 
 关键参数：
 - `--min-sdk-version 26` / `--target-sdk-version 27`
-- `--version-code 204` / `--version-name 20.4`
+- `--version-code 207` / `--version-name 21.2`
 - 签名 v1 + v2
 
 **安装必须先拷到 `/data/local/tmp`**——从 `/sdcard` 直接 `pm install` 会因为 system_server 对 fuse 没权限而失败：
 
 ```bash
-cp HaloControl.apk /data/local/tmp/h.apk
+cp HaloControlPub.apk /data/local/tmp/h.apk
 pm install -r -t /data/local/tmp/h.apk
 ```
 
@@ -210,7 +210,7 @@ SRC_W = 460, SRC_H = 434
 
 ### 4.5 数据层：SharedPreferences 协议
 
-**prefs 文件**：`/data/user/0/com.dsh.halo/shared_prefs/halo.xml`
+**prefs 文件**：`/data/user/0/com.dsh.halo.pub/shared_prefs/halo.xml`
 
 当前 App 写的键：
 
@@ -220,8 +220,8 @@ SRC_W = 460, SRC_H = 434
 | `last_mode` | 关灯前最后一个效果，用来恢复 |
 | `speed_ms` | 周期（300–10000 ms） |
 | `t1` `t3` | 兼容键，执行器读，等于 speed_ms |
-| `amp` | 幅度 0–100（对外版界面已移除） |
-| `bright` | 总亮度 1–100（对外版界面已移除） |
+| `amp` | 幅度 0–100（本版界面已移除） |
+| `bright` | 总亮度 1–100（本版界面已移除） |
 | `b0`–`b3` | 四灯各自亮度 1–100 |
 | `p0`–`p3` | 四灯 ARGB 颜色 |
 | `u18` | 驱动周期叠加（0–3000 ms） |
@@ -255,7 +255,7 @@ EFF_DESC = {"恒亮","明暗","双跳","闪光","频闪","相位","绕圈","全�
 
 `refreshAll()` 是统一刷新口：预览 `setState(cols, bright, mode, periodMs)`、开关状态、效果高亮、色环、速度/幅度标签、多段列表。
 
-> 对外版（`com.dsh.halo.pub`）**没有亮度/幅度界面**，这两个在实测里是失效的；prefs 键保留只为执行器兼容。
+> 本版**没有亮度/幅度界面**，这两个在实测里是失效的；prefs 键保留只为执行器兼容。
 
 ### 4.7 在线状态
 
@@ -274,18 +274,18 @@ App 每 2 秒读 `getExternalFilesDir()/halo_status.json` 的 mtime：
 
 ---
 
-## 五、执行器 halo_hook17
+## 五、执行器 halo_hook_pub
 
 ### 5.1 启动
 
 ```bash
-cd /data/adb/monster_halo
-setsid ./halo_hook17 >hook17.log 2>&1 </dev/null &
+cd /data/adb/monster_halo_pub
+setsid ./halo_hook_pub >hook17.log 2>&1 </dev/null &
 ```
 
-静态编译，无依赖。root 来自临时内核 root（KernelSU），**重启即丢**，所以每次重启后要手动拉起。
+静态编译，无依赖。root 来自临时内核 root（KernelSU），**重启即丢**，所以每次重启后要重新授权、再点一次「一键启动」。
 
-自启模块 `/data/adb/modules/monster_halo/service.sh` 指向它，但重启期间临时 root 不在，模块实际跑不到——所以还是得手动补。
+`halo_hook_pub` 由 App 的「一键启动」自动部署到 `/data/adb/monster_halo_pub/` 并拉起（见 `RootHook.java`），不依赖自启模块。
 
 ### 5.2 轮询
 
@@ -368,7 +368,7 @@ watcher 线程：
 一个文件决定拦多少：
 
 ```bash
-/data/adb/monster_halo/filter
+/data/adb/monster_halo_pub/filter
 ```
 
 | 内容 | 行为 |
@@ -379,14 +379,14 @@ watcher 线程：
 执行器启动时读一次。切换后要重启执行器。
 
 ```bash
-echo block > /data/adb/monster_halo/filter
-kill -9 $(pidof halo_hook17)
-cd /data/adb/monster_halo && setsid ./halo_hook17 >hook17.log 2>&1 </dev/null &
+echo block > /data/adb/monster_halo_pub/filter
+kill -9 $(pidof halo_hook_pub)
+cd /data/adb/monster_halo_pub && setsid ./halo_hook_pub >hook17.log 2>&1 </dev/null &
 ```
 
 ### 5.7 状态回写
 
-每 2 秒写 `/storage/emulated/0/Android/data/com.dsh.halo/files/halo_status.json`：
+每 2 秒写 `/storage/emulated/0/Android/data/com.dsh.halo.pub/files/halo_status.json`：
 
 ```json
 {"scene":"idle","mode":6,"stages":0,"ts":181533231}
@@ -465,13 +465,13 @@ cd /data/adb/monster_halo && setsid ./halo_hook17 >hook17.log 2>&1 </dev/null &
 | `app/assets/halo_ring0..3.png` | 官方光环四段遮罩 |
 | `build-pub.sh` | 构建脚本 |
 | `HaloControlPub.apk` | 构建产物 |
-| `src/halo_hook17.c` | 执行器源码 |
-| `halo_hook17` | 执行器产物（自行编译生成） |
-| `/data/adb/monster_halo/halo_hook17` | 设备上的执行器 |
-| `/data/adb/monster_halo/hook17.log` | 执行器日志 |
-| `/data/adb/monster_halo/filter` | 拦截开关（pass-system / block） |
-| `/data/adb/modules/monster_halo/` | 自启模块 |
-| `/storage/emulated/0/Android/data/com.dsh.halo/files/halo_status.json` | 状态文件 |
+| `src/halo_hook_pub.c` | 执行器源码 |
+| `halo_hook_pub` | 执行器产物（自行编译生成） |
+| `/data/adb/monster_halo_pub/halo_hook_pub` | 设备上的执行器 |
+| `/data/adb/monster_halo_pub/hook17.log` | 执行器日志 |
+| `/data/adb/monster_halo_pub/filter` | 拦截开关（pass-system / block） |
+
+| `/storage/emulated/0/Android/data/com.dsh.halo.pub/files/halo_status.json` | 状态文件 |
 | `HaloControlPub.apk`（或自行构建的 APK） | 安装包 |
 
 ---
