@@ -1,5 +1,7 @@
 # Monster Halo（com.dsh.halo）APK 技术原理解析
 
+> 说明：下文里的路径均为**仓库相对路径**（如 `app/`、`src/`、`docs/`）。文档写的是自用版实现，仓库公开的源码是对外版（`com.dsh.halo.pub`）+ 两个执行器源码。
+
 > 写于 2026-12-16 · 对应 versionName 20.4 / versionCode 204
 > 配套执行器：halo_hook17（v15 逻辑）
 > 设备：iQOO 13（V2408A）
@@ -117,7 +119,7 @@
 **安装必须先拷到 `/data/local/tmp`**——从 `/sdcard` 直接 `pm install` 会因为 system_server 对 fuse 没权限而失败：
 
 ```bash
-cp /sdcard/Download/DSH-Go/光环控制台.apk /data/local/tmp/h.apk
+cp HaloControl.apk /data/local/tmp/h.apk
 pm install -r -t /data/local/tmp/h.apk
 ```
 
@@ -455,22 +457,22 @@ cd /data/adb/monster_halo && setsid ./halo_hook17 >hook17.log 2>&1 </dev/null &
 
 | 路径 | 说明 |
 |---|---|
-| `/root/workspace/halo/app/java/com/dsh/halo/MainActivity.java` | 界面 + 数据层 |
-| `/root/workspace/halo/app/java/com/dsh/halo/Ui.java` | 视觉底座 |
-| `/root/workspace/halo/app/java/com/dsh/halo/HaloPreview.java` | 后盖预览 |
-| `/root/workspace/halo/app/java/com/dsh/halo/ToggleView.java` | 自绘开关 |
-| `/root/workspace/halo/app/assets/halo_phone.png` | 官方后盖底图 |
-| `/root/workspace/halo/app/assets/halo_ring0..3.png` | 官方光环四段遮罩 |
-| `/root/workspace/halo/build.sh` | 构建脚本 |
-| `/root/workspace/halo/HaloControl.apk` | 构建产物 |
-| `/root/workspace/halo/haltest/halo_hook17.c` | 执行器源码 |
-| `/root/workspace/halo/haltest/halo_hook17` | 执行器产物 |
+| `app/java/com/dsh/halo/MainActivity.java` | 界面 + 数据层 |
+| `app/java/com/dsh/halo/Ui.java` | 视觉底座 |
+| `app/java/com/dsh/halo/HaloPreview.java` | 后盖预览 |
+| `app/java/com/dsh/halo/ToggleView.java` | 自绘开关 |
+| `app/assets/halo_phone.png` | 官方后盖底图 |
+| `app/assets/halo_ring0..3.png` | 官方光环四段遮罩 |
+| `build-pub.sh` | 构建脚本 |
+| `HaloControlPub.apk` | 构建产物 |
+| `src/halo_hook17.c` | 执行器源码 |
+| `halo_hook17` | 执行器产物（自行编译生成） |
 | `/data/adb/monster_halo/halo_hook17` | 设备上的执行器 |
 | `/data/adb/monster_halo/hook17.log` | 执行器日志 |
 | `/data/adb/monster_halo/filter` | 拦截开关（pass-system / block） |
 | `/data/adb/modules/monster_halo/` | 自启模块 |
 | `/storage/emulated/0/Android/data/com.dsh.halo/files/halo_status.json` | 状态文件 |
-| `/sdcard/Download/DSH-Go/光环控制台.apk` | 最新 APK |
+| `HaloControlPub.apk`（或自行构建的 APK） | 安装包 |
 
 ---
 
