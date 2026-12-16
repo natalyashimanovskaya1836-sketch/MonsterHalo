@@ -8,8 +8,8 @@ APP="$ROOT/app"
 OUT="$ROOT/out-pub"
 
 : "${ANDROID_HOME:=${ANDROID_SDK_ROOT:-}}"
-if [ -z "${ANDROID_HOME:-}" ]; then
-  echo "错误：请先 export ANDROID_HOME 指向你的 Android SDK 目录"; exit 1
+if [ -z "${ANDROID_HOME:-}" ] && [ -z "${BT_DIR:-}" ]; then
+  echo "错误：请先 export ANDROID_HOME 指向你的 Android SDK 目录（或单独设置 BT_DIR / ANDROID_JAR）"; exit 1
 fi
 
 BT="${BT_DIR:-$ANDROID_HOME/build-tools/35.0.0}"
