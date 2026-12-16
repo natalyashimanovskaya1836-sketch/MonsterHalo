@@ -2,7 +2,7 @@
 
 > 说明：下文里的路径均为**仓库相对路径**（如 `app/`、`src/`、`docs/`）。本文以对外版（包名 `com.dsh.halo.pub`、执行器 `halo_hook_pub`）为例。
 
-> 写于 2026-12-17 · 对应 versionName 21.5 / versionCode 210
+> 写于 2026-12-17 · 对应 versionName 21.6 / versionCode 211
 > 配套执行器：halo_hook_pub（v15 逻辑）
 > 设备：iQOO 13（V2408A）
 
@@ -113,7 +113,7 @@
 
 关键参数：
 - `--min-sdk-version 26` / `--target-sdk-version 27`
-- `--version-code 210` / `--version-name 21.5`
+- `--version-code 211` / `--version-name 21.6`
 - 签名 v1 + v2
 
 **安装必须先拷到 `/data/local/tmp`**——从 `/sdcard` 直接 `pm install` 会因为 system_server 对 fuse 没权限而失败：
@@ -227,6 +227,7 @@ SRC_W = 460, SRC_H = 434
 | `u18` | 驱动周期叠加（0–3000 ms） |
 | `stages` | 多段，`mode:6位十六进制颜色:ms;...` |
 | `stage_loop` | 是否循环 |
+| `stage_on` | 多段总开关（1 开 / 0 暂停）；手动选效果或开始试听时 App 会自动暂停多段 |
 
 > 旧版还留下 `scene_on` `call_*` `chg_*` `mus_*` `game_*` `on` `effect` `hue` `sat` 等场景键，当前版本不读不写，执行器也不看。
 
@@ -246,11 +247,11 @@ EFF_DESC = {"恒亮","明暗","双跳","闪光","频闪","相位","绕圈","全�
 
 ### 4.6 交互流程
 
-- **效果网格** 4×2：点一下 → `mode = EFF_MODE[idx]` → `save()` → `refreshAll()`
-- **总开关**：开=恢复 `last_mode`，关=`mode=11` 并记下 `last_mode`
+- **效果网格** 4×2：点一下 → `mode = EFF_MODE[idx]` → `save()` → `refreshAll()`；有多段时会先自动暂停多段
+- **总开关**：开=恢复 `last_mode`，关=`mode=11` 并记下 `last_mode`；关灯会停止试听
 - **色环**：`buildLamps()` 生成 4 个 `TextView`，背景是"外环描边 + 内芯实色"的 LayerDrawable；点击 → `ColorPicker`
-- **多段**：时间轴色条按毫秒比例分宽，点行进 `AlertDialog` 编辑（效果/时长/颜色），✕ 删除
-- **试听**：`tourStep` 每 3.5s 切换一个效果并写 prefs
+- **多段**：时间轴色条按毫秒比例分宽，点行进 `AlertDialog` 编辑（效果/时长/颜色），✕ 删除；右上「多段 · 开/关」是总开关，「循环 · 开/关」控制一轮还是反复
+- **试听**：`tourStep` 每 3.5s 切换一个效果并写 prefs；开始试听会暂停多段，关灯/切后台会停止
 - **亮度**：`bright` 滑块统一改四灯亮度（`b0`–`b3`），拖动即时下发
 - **高级参数**：周期微调 + u18 叠加
 
@@ -260,17 +261,18 @@ EFF_DESC = {"恒亮","明暗","双跳","闪光","频闪","相位","绕圈","全�
 
 ### 4.7 在线状态
 
-App 每 2 秒读 `getExternalFilesDir()/halo_status.json` 的 mtime：
+App 每 2 秒读 `getExternalFilesDir()/halo_status.json`：
 
-- 文件存在且 **mtime < 8 秒** → 绿点「已连接」
+- 文件 **mtime < 8 秒** 且内容里 `"attached":1` → 绿点「已连接」
+- 老执行器（没有 `attached` 字段）时退回只看 mtime
 - 否则 → 灰点「未连接」
 
-执行器每 2 秒写这个文件。**这个功能之前一直是假的**——执行器里 `write_status()` 函数写了但从未被调用，所以文件停在旧时间戳，App 永远显示离线。现在已在 watcher 循环里补上调用。
+执行器每 2 秒写这个文件；`attached` 表示它是否真的 ptrace 接管了 `vlight-service`。
 
 状态文件内容：
 
 ```json
-{"scene":"idle","mode":6,"stages":0,"ts":181533231}
+{"scene":"idle","mode":6,"stages":0,"attached":1,"ts":181533231}
 ```
 
 ---
@@ -296,8 +298,8 @@ watcher 线程：
 2. `stat(prefs)` 比对 `mtime + size + inode`，有变化就置 pending
 3. pending 后等 300ms 防抖
 4. `load_prefs_once()` 读 XML、解析所有字段
-5. `apply_effective()` 算指纹（tag|mode|四个颜色|period），和上次一样就直接 return（**绝不重复下发**）
-6. 多段：`stages_n > 0 && stage_loop` 时按 `st_ms` 到点切下一段
+5. `apply_effective()` 算指纹（tag|mode|四色|period|b0-b3|amp|u18），和上次一样就直接 return（**绝不重复下发**）
+6. 多段：`stages` 字符串变化时复位索引/计时；`stage_on` 开且 `mode_code != 11` 时按 `st_ms` 到点切下一段；`stage_loop=0` 走完一轮停在最后一段
 7. 每 2 秒 `write_status()`
 
 **为什么去重**：每次 SET 都会触发驱动 `cancel_work_sync + aw22xxx_led_init`，重复下发会出现 16ms 的过渡闪。
@@ -390,7 +392,7 @@ cd /data/adb/monster_halo_pub && setsid ./halo_hook_pub >hook17.log 2>&1 </dev/n
 每 2 秒写 `/storage/emulated/0/Android/data/com.dsh.halo.pub/files/halo_status.json`：
 
 ```json
-{"scene":"idle","mode":6,"stages":0,"ts":181533231}
+{"scene":"idle","mode":6,"stages":0,"attached":1,"ts":181533231}
 ```
 
 先写 `.tmp` 再 `rename`，避免 App 读到半个文件。
@@ -412,8 +414,8 @@ cd /data/adb/monster_halo_pub && setsid ./halo_hook_pub >hook17.log 2>&1 </dev/n
 8. 驱动收到 type 5 → flowing_effect_play → 相位表 → 灯流动
 9. 0.82s 后 HAL 调 stopLight(0x760f) → 被 ptrace 改成 cmd=0 → 失败
 10. 灯继续流动
-11. 2s 后 write_status() → halo_status.json mtime 更新
-12. App 2s 轮询看到新 mtime → 显示「已连接」
+11. 2s 后 write_status() → halo_status.json 写入 attached=1 并更新 mtime
+12. App 2s 轮询看到新 mtime + attached=1 → 显示「已连接」
 ```
 
 反过来，App 关掉时：`mode=11` → 执行器发 type 0 全 0 + `CMD_STOP` → 灯灭。

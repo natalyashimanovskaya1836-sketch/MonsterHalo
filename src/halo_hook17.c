@@ -1,19 +1,15 @@
 /* 玩机小白，有漏洞勿喷。
  * 仅限 iQOO 13（V2408A）· Android 17 / PD2408D_A_17.2.13.3.W10 实测。
  */
-// halo_hook v15 (v24 逻辑) —— 多段 stages + 四场景 + 官方效果命令
+// halo_hook_pub / halo_hook17（同一份逻辑，路径不同）
+// 轮询 prefs → 312 ioctl；ptrace attach vlight-service，只拦 STOP（filter=block 时拦全部）
+// 多段：prefs.stages（字符串变化时复位计时）；stage_on 是总开关；mode=11 关灯优先
+// 状态：halo_status.json（含 attached，表示真的接管了灯光服务）
 //
-// 在 v13 基础上：
-//   1. 统一 apply_effective()：场景 > stages > 基础 mode，按指纹去重，绝不重复下发
-//   2. 场景轮询线程：充电 / 来电 / 音乐 / 游戏（优先级从高到低）
-//   3. stages 多段调度：prefs.stages = "mode:color:ms;mode:color:ms;..."，每段到点切换
-//   4. 状态回写：/storage/emulated/0/Android/data/com.dsh.halo/files/halo_status.json
-//   5. 官方效果命令 0xc020760c（32 字节）备用，见 apply_official()
-//
-// 三条铁律不变：
-//   - 每次 SET 都会 cancel_work_sync + aw22xxx_led_init，绝不逐帧下发
-//   - 亮度 = 颜色 ARGB 的 A 通道
-//   - type 1/2 = Q8（毫秒×256），type 3/4 = 原始毫秒
+// 注意：
+//   - 只在效果指纹变化时 SET，绝不逐帧下发
+//   - 亮度 = 颜色 ARGB 的 A 通道；每通道压到 200
+//   - 时间参数是原始毫秒
 //
 // 用法: halo_hook [vlight-service pid]
 #define _GNU_SOURCE
@@ -37,6 +33,7 @@
 #include <dirent.h>
 
 static volatile sig_atomic_t g_stop = 0;
+static volatile int g_attached = 0;   // 是否真的接管了 vlight-service（写进状态文件）
 static void on_sig(int s) { (void)s; g_stop = 1; }
 
 #define CMD_SET  0xc1387612UL
@@ -84,6 +81,7 @@ static int st_mode[MAX_STAGES];
 static uint32_t st_color[MAX_STAGES];
 static int st_ms[MAX_STAGES];
 static int stage_loop = 1;
+static int stages_on = 1;    // 多段总开关；App 可在手动选效果/试听时暂停它
 static char g_eff_fp[160] = "";
 static long long g_stage_at = 0;
 static int g_stage_idx = 0;
@@ -96,6 +94,12 @@ static long long now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+static int mode_snapshot(void) {
+    pthread_mutex_lock(&g_lock);
+    int m = mode_code;
+    pthread_mutex_unlock(&g_lock);
+    return m;
 }
 static uint32_t scale_a(uint32_t argb, int pct) {
     if (pct <= 0) return 0;
@@ -152,21 +156,30 @@ static int read_small(const char *path, char *buf, int n);
 
 // 确保灯电源已打开。effect=0 时芯片不通电，发什么效果都不亮。
 // 写 1 = 开电源 + led_init，只在检测到 0x00 时写一次。
-static void ensure_power(void) {
+static int ensure_power(void) {
     char b[32];
-    if (read_small("/sys/class/leds/aw22xxx_led/effect", b, sizeof(b)) < 0) return;
-    if (!strstr(b, "0x00")) return;
+    if (read_small("/sys/class/leds/aw22xxx_led/effect", b, sizeof(b)) < 0) return 1;  // 判断不了就不阻断
+    if (!strstr(b, "0x00")) return 1;   // 已经通电
     int fd = open("/sys/class/leds/aw22xxx_led/effect", O_WRONLY);
-    if (fd < 0) return;
+    if (fd < 0) {
+        fprintf(stderr, "[power] open effect failed errno=%d (%s)\n", errno, strerror(errno));
+        return 0;
+    }
     ssize_t w = write(fd, "1", 1);
-    (void)w;
+    int e = errno;
     close(fd);
+    if (w != 1) {
+        fprintf(stderr, "[power] write effect failed errno=%d (%s)\n", e, strerror(e));
+        return 0;
+    }
     usleep(120000);
     char b2[32] = "";
-    if (read_small("/sys/class/leds/aw22xxx_led/effect", b2, sizeof(b2)) == 0 && strstr(b2, "0x01"))
+    if (read_small("/sys/class/leds/aw22xxx_led/effect", b2, sizeof(b2)) == 0 && strstr(b2, "0x01")) {
         fprintf(stderr, "[power] effect 0x00 -> 0x01 ok\n");
-    else
-        fprintf(stderr, "[power] effect write failed (read back: %s)\n", b2);
+        return 1;
+    }
+    fprintf(stderr, "[power] effect write failed (read back: %s)\n", b2);
+    return 0;
 }
 
 
@@ -203,7 +216,7 @@ static int read_small(const char *path, char *buf, int n) {
 // ---------- status 回写 ----------
 static void write_status(void) {
     int nstages = stages_n;
-    const char *sc = nstages > 0 ? "stages" : "idle";
+    const char *sc = mode_code == 11 ? "off" : ((nstages > 0 && stages_on) ? "stages" : "idle");
     snprintf(g_status_scene, sizeof(g_status_scene), "%s", sc);
     char path[256], tmp[256];
     snprintf(path, sizeof(path), "%s/.halo_status.tmp", ST_DIR);
@@ -212,8 +225,8 @@ static void write_status(void) {
     if (fd < 0) return;
     char buf[256];
     int n = snprintf(buf, sizeof(buf),
-                     "{\"scene\":\"%s\",\"mode\":%d,\"stages\":%d,\"ts\":%lld}\n",
-                     sc, mode_code, nstages, now_ms());
+                     "{\"scene\":\"%s\",\"mode\":%d,\"stages\":%d,\"attached\":%d,\"ts\":%lld}\n",
+                     sc, mode_code, nstages, g_attached ? 1 : 0, now_ms());
     if (write(fd, buf, n) != n) { close(fd); unlink(tmp); return; }
     close(fd);
     rename(tmp, ST_PATH);
@@ -294,8 +307,8 @@ static void apply_effective(const char *why) {
     int period = speed_ms >= 300 ? speed_ms : 2000;
     const char *tag = "base";
 
-    // 顶部光环开关关掉（mode=11）就全灭：此时多段不再覆盖，也不推进
-    if (mode_code != 11 && stages_n > 0) {
+    // 顶部光环开关关掉（mode=11）就全灭；多段总开关关掉时也不覆盖
+    if (mode_code != 11 && stages_n > 0 && stages_on) {
         if (g_stage_idx >= stages_n) g_stage_idx = 0;
         mode = st_mode[g_stage_idx];
         for (int i = 0; i < 4; i++) base[i] = st_color[g_stage_idx];
@@ -311,8 +324,17 @@ static void apply_effective(const char *why) {
         return;
     }
 
-    // 用最终生效（stage 优先）的 mode 判断电源；基础 mode=11 但 stage 要亮时也要通电
-    if (mode != 11) ensure_power();
+    // 用最终生效的 mode 判断电源（关闭优先；只有多段真正接管时才用 stage）
+    if (mode != 11 && !ensure_power()) {
+        static long long last_power_log = 0;
+        long long t = now_ms();
+        if (t - last_power_log >= 60000) {
+            last_power_log = t;
+            fprintf(stderr, "[apply] power not ready why=%s (will retry)\n", why);
+        }
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
 
     int ok = (apply_light(mode, base, period) == 0);
     if (ok) {
@@ -369,6 +391,15 @@ static int parse_int(const char *xml, const char *name, int def) {
     p += strlen(key);
     return atoi(p);
 }
+// 区分“键不存在”和“值就是 -1”（-1 是合法的纯白颜色）
+static int parse_int_opt(const char *xml, const char *name, int *out) {
+    char key[64];
+    snprintf(key, sizeof(key), "name=\"%s\" value=\"", name);
+    const char *p = strstr(xml, key);
+    if (!p) return 0;
+    *out = atoi(p + strlen(key));
+    return 1;
+}
 
 
 static void parse_stages(const char *s) {
@@ -409,10 +440,10 @@ static int load_prefs_once(void) {
     if (mode_code != om) changed = 1;
 
     int v;
-    v = parse_int(buf, "p0", -1); if (v != -1) cols[0] = (uint32_t)v;
-    v = parse_int(buf, "p1", -1); if (v != -1) cols[1] = (uint32_t)v;
-    v = parse_int(buf, "p2", -1); if (v != -1) cols[2] = (uint32_t)v;
-    v = parse_int(buf, "p3", -1); if (v != -1) cols[3] = (uint32_t)v;
+    if (parse_int_opt(buf, "p0", &v)) cols[0] = (uint32_t)v;
+    if (parse_int_opt(buf, "p1", &v)) cols[1] = (uint32_t)v;
+    if (parse_int_opt(buf, "p2", &v)) cols[2] = (uint32_t)v;
+    if (parse_int_opt(buf, "p3", &v)) cols[3] = (uint32_t)v;
     bright[0] = parse_int(buf, "b0", 0);
     bright[1] = parse_int(buf, "b1", 0);
     bright[2] = parse_int(buf, "b2", 0);
@@ -429,10 +460,20 @@ static int load_prefs_once(void) {
     if (speed_ms >= 100) { t1 = speed_ms; t3 = speed_ms; }
 
     int old_n = stages_n;
-    char st[1024];
-    if (str_in(buf, "stages", st, sizeof(st))) parse_stages(st);
-    else stages_n = 0;
+    char st[1024] = "";
+    str_in(buf, "stages", st, sizeof(st));
+    // 段列表内容变了就复位计时与索引；否则删空再加回来可能直接跳过第一段
+    {
+        static char last_stages[1024] = "";
+        if (strcmp(st, last_stages) != 0) {
+            snprintf(last_stages, sizeof(last_stages), "%s", st);
+            g_stage_idx = 0;
+            g_stage_at = 0;
+        }
+    }
+    parse_stages(st);
     stage_loop = parse_int(buf, "stage_loop", 1);
+    stages_on = parse_int(buf, "stage_on", 1) ? 1 : 0;
     if (stages_n != old_n) changed = 1;
 
     return changed;
@@ -464,13 +505,17 @@ static void *watcher(void *arg) {
         }
         if (pending && now_ms() - pending_at >= 300) {
             pending = 0;
+            pthread_mutex_lock(&g_lock);
             load_prefs_once();
+            pthread_mutex_unlock(&g_lock);
             apply_effective("prefs");
         }
         // stages 到点切段。stage_loop=0 时只播一轮，停在最后一段。
-        // 光环关掉（mode=11）时切段暂停，重新打开后从当前段重新计时。
+        // 光环关掉（mode=11）或多段总开关关掉时切段暂停，重新打开后从当前段重新计时。
+        int tick = 0;
+        pthread_mutex_lock(&g_lock);
         if (stages_n > 0) {
-            if (mode_code == 11) {
+            if (mode_code == 11 || !stages_on) {
                 g_stage_at = now_ms();
             } else {
                 long long at = g_stage_at;
@@ -479,11 +524,13 @@ static void *watcher(void *arg) {
                     if (stage_loop || g_stage_idx + 1 < stages_n) {
                         g_stage_idx = (g_stage_idx + 1) % stages_n;
                         g_stage_at = now_ms();
-                        apply_effective("stage-tick");
+                        tick = 1;
                     }
                 }
             }
         }
+        pthread_mutex_unlock(&g_lock);
+        if (tick) apply_effective("stage-tick");
         // 下发失败时每 2 秒重试一次（指纹不提交，所以会真正重发）
         static long long last_retry = 0;
         if (now_ms() - last_retry >= 2000) {
@@ -517,7 +564,13 @@ static pid_t find_vlight_pid(void) {
         close(fd);
         if (n <= 0) continue;
         buf[n] = 0;
-        if (strstr(buf, "vlight-service")) { found = (pid_t)atoi(e->d_name); break; }
+        // 只认 argv[0] 的进程名，避免 grep vlight-service 之类的进程被误 attach
+        char *base = strrchr(buf, '/');
+        base = base ? base + 1 : buf;
+        if (strcmp(base, "vendor.vivo.hardware.vlight-service") == 0) {
+            found = (pid_t)atoi(e->d_name);
+            break;
+        }
     }
     closedir(d);
     return found;
@@ -571,6 +624,7 @@ int main(int argc, char **argv) {
     pid_t pid = (argc >= 2 && atoi(argv[1]) > 0) ? (pid_t)atoi(argv[1]) : find_vlight_pid();
 
     while (!g_stop) {
+        g_attached = 0;
         if (pid <= 0 || kill(pid, 0) != 0) {
             pid = find_vlight_pid();
             usleep(1000000);
@@ -598,12 +652,22 @@ int main(int argc, char **argv) {
         pthread_mutex_unlock(&g_lock);
         apply_effective("attach");
 
-        ptrace(PTRACE_SETOPTIONS, pid, NULL, (void *)PTRACE_O_TRACESYSGOOD);
+        if (ptrace(PTRACE_SETOPTIONS, pid, NULL, (void *)PTRACE_O_TRACESYSGOOD) != 0) {
+            fprintf(stderr, "[hook] SETOPTIONS pid=%d failed errno=%d (%s)\n",
+                    pid, errno, strerror(errno));
+            ptrace(PTRACE_DETACH, pid, NULL, NULL);
+            usleep(500000);
+            pid = -1;
+            continue;
+        }
         if (ptrace(PTRACE_SYSCALL, pid, NULL, NULL) != 0) {
+            fprintf(stderr, "[hook] PTRACE_SYSCALL(init) pid=%d failed errno=%d (%s)\n",
+                    pid, errno, strerror(errno));
             ptrace(PTRACE_DETACH, pid, NULL, NULL);
             pid = -1;
             continue;
         }
+        g_attached = 1;
 
         int in_sys = 0;
         int gone = 0;
@@ -643,7 +707,7 @@ int main(int argc, char **argv) {
                         } else if (cmd == 0x760fu) {
                             if (g_block_set) {
                                 hit = 1;                       // 全拦模式
-                            } else if (mode_code != 11) {
+                            } else if (mode_snapshot() != 11) {
                                 hit = 1;                       // 我们的效果在播，保护它
                             } else {
                                 // App 是关闭的，灯归官方：
@@ -687,6 +751,7 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "[hook] detach pid=%d failed errno=%d (%s)\n",
                         pid, errno, strerror(errno));
         }
+        g_attached = 0;
         fprintf(stderr, "[hook] service lost, reconnecting...\n");
         pid = -1;
         usleep(1000000);

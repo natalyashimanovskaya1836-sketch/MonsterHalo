@@ -26,7 +26,6 @@ import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
-import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -63,6 +62,8 @@ public class MainActivity extends Activity {
     private boolean advOpen = false;
     private boolean tourRunning = false;
     private boolean stageLoop = true;
+    private boolean stagesOn = true;
+    private boolean savePending = false;
     private final List<Stage> stages = new ArrayList();
 
     // ---- 控件 ----
@@ -76,6 +77,7 @@ public class MainActivity extends Activity {
     private LinearLayout advPanel;
     private TextView speedVal;
     private TextView brightVal;
+    private TextView stageOnChip;
     private TextView stageSummary;
     private TextView advToggle;
     private TextView tourBtn;
@@ -84,6 +86,7 @@ public class MainActivity extends Activity {
     private LinearLayout connectRow;
     private TextView connectBtn;
     private boolean starting = false;
+    private Runnable tourNext;
 
     private final Handler uiThread = new Handler(Looper.getMainLooper());
     private long lastTick = 0;
@@ -114,8 +117,22 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        stopTour();
+        super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        flushSave();
+        super.onStop();
+    }
+
+    @Override
     protected void onDestroy() {
-        tourRunning = false;
+        stopTour();
+        if (tourNext != null) { uiThread.removeCallbacks(tourNext); tourNext = null; }
+        flushSave();
         uiThread.removeCallbacksAndMessages(null);
         super.onDestroy();
     }
@@ -191,13 +208,15 @@ public class MainActivity extends Activity {
                 uiThread.post(new Runnable() {
                     @Override
                     public void run() {
+                        if (isFinishing() || isDestroyed()) return;
                         starting = false;
                         connectBtn.setText("一键启动");
                         Toast.makeText(MainActivity.this, r, Toast.LENGTH_SHORT).show();
                         uiThread.postDelayed(new Runnable() {
                             @Override
                             public void run() {
-                                if (statusAgeMs() < 8000 && connectRow != null) {
+                                if (isFinishing() || isDestroyed()) return;
+                                if (statusLive() && connectRow != null) {
                                     connectRow.setVisibility(View.GONE);
                                     setDotColor(Ui.GREEN);
                                     if (statusText != null) {
@@ -221,6 +240,7 @@ public class MainActivity extends Activity {
                 uiThread.post(new Runnable() {
                     @Override
                     public void run() {
+                        if (isFinishing() || isDestroyed()) return;
                         ScrollView sv = new ScrollView(MainActivity.this);
                         TextView tv = new TextView(MainActivity.this);
                         tv.setText(out);
@@ -427,6 +447,7 @@ public class MainActivity extends Activity {
                 if (on) {
                     mode = lastMode;
                 } else {
+                    stopTour();
                     if (mode != 11) lastMode = mode;
                     mode = 11;
                 }
@@ -546,6 +567,23 @@ public class MainActivity extends Activity {
         head.setGravity(Gravity.CENTER_VERTICAL);
         head.addView(ui.label("多段编排"), new LinearLayout.LayoutParams(0, -2, 1f));
 
+        stageOnChip = ui.text(stagesOn ? "多段 · 开" : "多段 · 关", 12f, Ui.SUB);
+        stageOnChip.setBackground(ui.round(0xFF1B1B21, 14));
+        stageOnChip.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
+        stageOnChip.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                stagesOn = !stagesOn;
+                if (stagesOn) stopTour();
+                updateStageOnChip();
+                save();
+            }
+        });
+        attachTap(stageOnChip, Haptics.LIGHT);
+        LinearLayout.LayoutParams stageOnLp = new LinearLayout.LayoutParams(-2, -2);
+        stageOnLp.leftMargin = ui.dp(6);
+        head.addView(stageOnChip, stageOnLp);
+
         final TextView loop = ui.text(stageLoop ? "循环 · 开" : "循环 · 关", 12f, Ui.SUB);
         loop.setBackground(ui.round(0xFF1B1B21, 14));
         loop.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
@@ -579,7 +617,10 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 if (stages.size() >= 8) return;
+                stopTour();
                 stages.add(new Stage(1, cols[0], 2000));
+                stagesOn = true;
+                updateStageOnChip();
                 save();
                 buildStages();
             }
@@ -676,6 +717,7 @@ public class MainActivity extends Activity {
                     @Override
                     public void onClick(View v) {
                         stopTour();
+                        pauseStagesForManual();
                         mode = EFF_MODE[idx];
                         if (mode != 11) lastMode = mode;
                         save();
@@ -920,24 +962,42 @@ public class MainActivity extends Activity {
     // ---------------- 试听 ----------------
 
     private void toggleTour() {
-        tourRunning = !tourRunning;
         if (tourRunning) {
-            tourBtn.setText("停止试听");
-            styleChip(tourBtn, true);
-            tourStep(0);
-        } else {
-            tourBtn.setText("试听全部效果");
-            styleChip(tourBtn, false);
+            stopTour();
+            return;
         }
+        tourRunning = true;
+        pauseStagesForManual();
+        save();
+        tourBtn.setText("停止试听");
+        styleChip(tourBtn, true);
+        tourStep(0);
     }
 
     private void stopTour() {
+        if (tourNext != null) {
+            uiThread.removeCallbacks(tourNext);
+            tourNext = null;
+        }
         if (!tourRunning) return;
         tourRunning = false;
         if (tourBtn != null) {
             tourBtn.setText("试听全部效果");
             styleChip(tourBtn, false);
         }
+    }
+
+    /** 手动选效果或开始试听时，先暂停多段，避免界面选了但灯被多段盖住。 */
+    private void pauseStagesForManual() {
+        if (!stages.isEmpty() && stagesOn) {
+            stagesOn = false;
+            updateStageOnChip();
+            Toast.makeText(this, "多段已暂停，点「多段 · 开」恢复", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void updateStageOnChip() {
+        if (stageOnChip != null) stageOnChip.setText(stagesOn ? "多段 · 开" : "多段 · 关");
     }
 
     private void styleChip(TextView t, boolean primary) {
@@ -963,12 +1023,15 @@ public class MainActivity extends Activity {
         if (mode != 11) lastMode = mode;
         save();
         refreshAll();
-        uiThread.postDelayed(new Runnable() {
+        if (tourNext != null) uiThread.removeCallbacks(tourNext);
+        tourNext = new Runnable() {
             @Override
             public void run() {
+                tourNext = null;
                 tourStep(n + 1);
             }
-        }, 3500L);
+        };
+        uiThread.postDelayed(tourNext, 3500L);
     }
 
     // ---------------- 状态 ----------------
@@ -976,7 +1039,7 @@ public class MainActivity extends Activity {
     private final Runnable statusTick = new Runnable() {
         @Override
         public void run() {
-            boolean live = statusAgeMs() < 8000;
+            boolean live = statusLive();
             setDotColor(live ? Ui.GREEN : 0xFF6B6B75);
             if (statusText != null) {
                 statusText.setText(live ? "已连接" : "未连接");
@@ -1008,6 +1071,28 @@ public class MainActivity extends Activity {
         return System.currentTimeMillis() - f.lastModified();
     }
 
+    /** 状态新鲜 + 执行器确实拿到 ptrace 才叫“已连接”；老执行器没有 attached 字段时退回旧判断。 */
+    private boolean statusLive() {
+        if (statusAgeMs() >= 8000) return false;
+        File f = statusFile();
+        if (f == null) return false;
+        try {
+            byte[] b = new byte[512];
+            FileInputStream in = new FileInputStream(f);
+            int n = in.read(b);
+            in.close();
+            if (n <= 0) return false;
+            String s = new String(b, 0, n);
+            int i = s.indexOf("\"attached\":");
+            if (i < 0) return true;
+            int j = i + 11;
+            while (j < s.length() && s.charAt(j) == ' ') j++;
+            return j < s.length() && s.charAt(j) == '1';
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     // ---------------- 数据 ----------------
 
     private int readInt(String k, int def) {
@@ -1037,6 +1122,7 @@ public class MainActivity extends Activity {
         }
 
         stageLoop = readInt("stage_loop", 1) != 0;
+        stagesOn = readInt("stage_on", 1) != 0;
 
         stages.clear();
         String s = sp.getString("stages", "");
@@ -1062,11 +1148,19 @@ public class MainActivity extends Activity {
     };
 
     private void save() {
+        savePending = true;
         uiThread.removeCallbacks(saveTask);
         uiThread.postDelayed(saveTask, 250L);
     }
 
+    private void flushSave() {
+        if (!savePending) return;
+        uiThread.removeCallbacks(saveTask);
+        doSave();
+    }
+
     private void doSave() {
+        savePending = false;
         SharedPreferences.Editor e = sp.edit();
         e.putInt("mode", mode);
         e.putInt("last_mode", lastMode);
@@ -1095,6 +1189,7 @@ public class MainActivity extends Activity {
         }
         e.putString("stages", sb.toString());
         e.putInt("stage_loop", stageLoop ? 1 : 0);
+        e.putInt("stage_on", stagesOn ? 1 : 0);
         e.commit();
     }
 
@@ -1108,6 +1203,7 @@ public class MainActivity extends Activity {
         refreshLamps();
         if (speedVal != null) speedVal.setText(speedLabel());
         if (brightVal != null) brightVal.setText(brightAll + "%");
+        updateStageOnChip();
         buildStages();
     }
 
