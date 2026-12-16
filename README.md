@@ -45,7 +45,7 @@ App (无 root)  --写-->  SharedPreferences
 
 1. 装 `HaloControlPub.apk`（仓库内已附）
 2. 打开 App → 点「**一键启动**」→ 在面具里点允许
-3. 选效果、调颜色
+3. 选效果、调颜色和亮度
 
 > 临时 root 重启会丢。重启后要重新授权 + 再点一次一键启动。
 > 只有更换执行器版本或一键启动失败时，才需要点顶部「重装 / 重启执行器」。
@@ -87,6 +87,10 @@ export KEY_ALIAS=halo
 可选环境变量：`BT_DIR`（build-tools 目录）、`ANDROID_JAR`、`D8_JAR`、`KEY_PASS`。
 
 ## 更新记录
+
+### v21.5（versionCode 210）— 2026-12-17
+
+- 对外版 App 恢复「亮度」滑块（执行器早已支持，之前只是界面没给控件）。拖动即可立即改变后盖灯亮度。
 
 ### v21.4（versionCode 209）— 2026-12-17
 

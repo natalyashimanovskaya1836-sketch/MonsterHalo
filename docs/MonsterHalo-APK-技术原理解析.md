@@ -2,7 +2,7 @@
 
 > 说明：下文里的路径均为**仓库相对路径**（如 `app/`、`src/`、`docs/`）。本文以对外版（包名 `com.dsh.halo.pub`、执行器 `halo_hook_pub`）为例。
 
-> 写于 2026-12-17 · 对应 versionName 21.4 / versionCode 209
+> 写于 2026-12-17 · 对应 versionName 21.5 / versionCode 210
 > 配套执行器：halo_hook_pub（v15 逻辑）
 > 设备：iQOO 13（V2408A）
 
@@ -113,7 +113,7 @@
 
 关键参数：
 - `--min-sdk-version 26` / `--target-sdk-version 27`
-- `--version-code 209` / `--version-name 21.4`
+- `--version-code 210` / `--version-name 21.5`
 - 签名 v1 + v2
 
 **安装必须先拷到 `/data/local/tmp`**——从 `/sdcard` 直接 `pm install` 会因为 system_server 对 fuse 没权限而失败：
@@ -220,8 +220,8 @@ SRC_W = 460, SRC_H = 434
 | `last_mode` | 关灯前最后一个效果，用来恢复 |
 | `speed_ms` | 周期（300–10000 ms） |
 | `t1` `t3` | 兼容键，执行器读，等于 speed_ms |
-| `amp` | 幅度 0–100（本版界面已移除） |
-| `bright` | 总亮度 1–100（本版界面已移除） |
+| `amp` | 幅度 0–100（本版界面无控件，保留兼容） |
+| `bright` | 总亮度 1–100（界面有滑块） |
 | `b0`–`b3` | 四灯各自亮度 1–100 |
 | `p0`–`p3` | 四灯 ARGB 颜色 |
 | `u18` | 驱动周期叠加（0–3000 ms） |
@@ -251,11 +251,12 @@ EFF_DESC = {"恒亮","明暗","双跳","闪光","频闪","相位","绕圈","全�
 - **色环**：`buildLamps()` 生成 4 个 `TextView`，背景是"外环描边 + 内芯实色"的 LayerDrawable；点击 → `ColorPicker`
 - **多段**：时间轴色条按毫秒比例分宽，点行进 `AlertDialog` 编辑（效果/时长/颜色），✕ 删除
 - **试听**：`tourStep` 每 3.5s 切换一个效果并写 prefs
+- **亮度**：`bright` 滑块统一改四灯亮度（`b0`–`b3`），拖动即时下发
 - **高级参数**：周期微调 + u18 叠加
 
-`refreshAll()` 是统一刷新口：预览 `setState(cols, bright, mode, periodMs)`、开关状态、效果高亮、色环、速度/幅度标签、多段列表。
+`refreshAll()` 是统一刷新口：预览 `setState(cols, bright, mode, periodMs)`、开关状态、效果高亮、色环、速度/亮度标签、多段列表。
 
-> 本版**没有亮度/幅度界面**，这两个在实测里是失效的；prefs 键保留只为执行器兼容。
+> 本版**有亮度滑块**（v21.5 起恢复）；幅度控件仍未放出来。v21.3 起执行器指纹包含 `amp`/`b0`–`b3`/`u18`，亮度改动会立即下发。
 
 ### 4.7 在线状态
 

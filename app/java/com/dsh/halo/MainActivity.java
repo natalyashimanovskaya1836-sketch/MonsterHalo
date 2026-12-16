@@ -75,6 +75,7 @@ public class MainActivity extends Activity {
     private LinearLayout stageBar;
     private LinearLayout advPanel;
     private TextView speedVal;
+    private TextView brightVal;
     private TextView stageSummary;
     private TextView advToggle;
     private TextView tourBtn;
@@ -508,6 +509,31 @@ public class MainActivity extends Activity {
         sameLp.topMargin = ui.dp(12);
         attachTap(same, Haptics.LIGHT);
         card.addView(same, sameLp);
+
+        card.addView(ui.divider());
+
+        LinearLayout bHead = new LinearLayout(this);
+        bHead.setOrientation(LinearLayout.HORIZONTAL);
+        bHead.setGravity(Gravity.CENTER_VERTICAL);
+        bHead.addView(ui.label("亮度"), new LinearLayout.LayoutParams(0, -2, 1f));
+        brightVal = ui.text("", 12.5f, Ui.SUB);
+        bHead.addView(brightVal);
+        card.addView(bHead);
+
+        SeekBar bs = ui.slider(99, Math.max(0, Math.min(99, brightAll - 1)));
+        bs.setOnSeekBarChangeListener(new SimpleSeek() {
+            @Override
+            public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
+                if (fromUser) tick();
+                brightAll = progress + 1;
+                for (int i = 0; i < 4; i++) bright[i] = brightAll;
+                if (brightVal != null) brightVal.setText(brightAll + "%");
+                if (preview != null) preview.setState(cols, bright, mode, periodMs);
+                refreshLamps();
+                save();
+            }
+        });
+        card.addView(bs, ui.lp(-1, -2, 8, 0));
 
         return card;
     }
@@ -1081,6 +1107,7 @@ public class MainActivity extends Activity {
         refreshEffects();
         refreshLamps();
         if (speedVal != null) speedVal.setText(speedLabel());
+        if (brightVal != null) brightVal.setText(brightAll + "%");
         buildStages();
     }
 
