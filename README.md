@@ -99,3 +99,9 @@ export KEY_ALIAS=halo
 ## 免责
 
 仅供 iQOO 13（V2408A）+ 上述系统版本使用。需要 root，需自行承担风险。作者不提供一对一支持。
+
+## 许可证
+
+MIT License — 见 [LICENSE](LICENSE)。
+
+随便改、随便传，保留版权声明就行。
