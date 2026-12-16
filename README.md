@@ -45,10 +45,10 @@ App (无 root)  --写-->  SharedPreferences
 
 1. 装 `HaloControlPub.apk`（仓库内已附）
 2. 打开 App → 点「**一键启动**」→ 在面具里点允许
-3. 点页面顶部「**重装 / 重启执行器**」
-4. 选效果、调颜色
+3. 选效果、调颜色
 
 > 临时 root 重启会丢。重启后要重新授权 + 再点一次一键启动。
+> 只有更换执行器版本或一键启动失败时，才需要点顶部「重装 / 重启执行器」。
 
 ## 目录
 
@@ -85,6 +85,26 @@ export KEY_ALIAS=halo
 产物：`HaloControlPub.apk`。
 
 可选环境变量：`BT_DIR`（build-tools 目录）、`ANDROID_JAR`、`D8_JAR`、`KEY_PASS`。
+
+## 更新记录
+
+### v21.3（versionCode 208）— 2026-12-17
+
+代码审计后的可靠性修复：
+
+- 执行器：ptrace 的所有异常出口都会尝试 DETACH，避免 `vlight-service` 被停在 syscall-stop。
+- 执行器：效果指纹补全 `amp`、`b0`–`b3`、`u18`，只调亮度/幅度也会重新下发。
+- 执行器：ioctl 失败时不再提交指纹，改为每 2 秒自动重试。
+- 执行器：`stage_loop` 关闭时播放一轮后停在最后一段（原来直接不推进）。
+- 执行器：电源判断改用最终生效的 stage mode（基础关闭 + stage 亮灯也能通电）。
+- 执行器：检查 `regs_write` 返回值、初始化 `b2`、状态文件写真实 `stages` 数量。
+- App：测试广播 Receiver 改为不导出；一键启动会验证执行器 PID；修正 RootHalo 的超时判断顺序。
+- 构建：修复 `KEY_ALIAS` 参数位置导致 `apksigner` 报错的问题。
+- 仓库：清理历史构建脚本中出现过的旧签名口令（已重写 git 历史）。签名密钥本身从未上传。
+
+### v21.2（versionCode 207）
+
+- 对外版首个公开发布版本。
 
 ## 安全边界
 

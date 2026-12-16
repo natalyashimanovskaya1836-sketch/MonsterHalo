@@ -7,6 +7,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 对外版的一键部署：把 APK 内置的 halo_hook_pub 落到 /data/adb/monster_halo_pub
@@ -81,16 +82,27 @@ public final class RootHook {
                     + "cp '" + bin.getAbsolutePath() + "' /data/adb/monster_halo_pub/halo_hook_pub; "
                     + "chmod 755 /data/adb/monster_halo_pub/halo_hook_pub; "
                     + "echo pass-system > /data/adb/monster_halo_pub/filter; "
-                    + "cd /data/adb/monster_halo_pub && setsid ./halo_hook_pub >hook17.log 2>&1 </dev/null &";
+                    + "cd /data/adb/monster_halo_pub && setsid ./halo_hook_pub >hook17.log 2>&1 </dev/null & "
+                    + "sleep 2; "
+                    + "P=$(pidof halo_hook_pub 2>/dev/null); "
+                    + "if [ -n \"$P\" ]; then echo \"DEPLOY_OK pid=$P\"; "
+                    + "else echo \"DEPLOY_FAIL\"; tail -5 /data/adb/monster_halo_pub/hook17.log 2>/dev/null; fi";
             Process p = Runtime.getRuntime().exec(new String[]{su, "-c", cmd});
-            BufferedReader r = new BufferedReader(new InputStreamReader(p.getErrorStream()));
-            StringBuilder err = new StringBuilder();
+            if (!p.waitFor(60, TimeUnit.SECONDS)) {
+                p.destroy();
+                return "启动超时：可能在等 root 授权，或执行器卡住";
+            }
+            StringBuilder out = new StringBuilder();
+            BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()));
             String line;
-            while ((line = r.readLine()) != null) err.append(line).append('\n');
+            while ((line = r.readLine()) != null) out.append(line).append('\n');
             r.close();
-            int code = p.waitFor();
-            if (code != 0 && err.length() > 0) return "启动失败：" + err.toString().trim();
-            return "已启动（su=" + su + "）";
+            BufferedReader er = new BufferedReader(new InputStreamReader(p.getErrorStream()));
+            while ((line = er.readLine()) != null) out.append(line).append('\n');
+            er.close();
+            String text = out.toString().trim();
+            if (text.contains("DEPLOY_OK")) return "已启动（su=" + su + "）";
+            return "启动失败：" + text;
         } catch (Throwable t) {
             return "启动失败：" + t.getMessage();
         }

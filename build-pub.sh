@@ -44,8 +44,8 @@ echo "[2/7] 资源链接"
   --java "$OUT/gen" \
   --min-sdk-version 26 \
   --target-sdk-version 27 \
-  --version-code 207 \
-  --version-name "21.2" \
+  --version-code 208 \
+  --version-name "21.3" \
   $(find "$OUT/compiled" -name '*.flat' | sort)
 
 echo "[3/7] javac"
@@ -70,8 +70,9 @@ echo "[6/7] 对齐"
 echo "[7/7] 签名"
 SIGN_ARGS=(--ks "$KS" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KEY_PASS" \
   --v1-signing-enabled true --v2-signing-enabled true \
-  --out "$ROOT/HaloControlPub.apk" "$OUT/aligned.apk")
+  --out "$ROOT/HaloControlPub.apk")
 [ -n "$KEY_ALIAS" ] && SIGN_ARGS+=(--ks-key-alias "$KEY_ALIAS")
+SIGN_ARGS+=("$OUT/aligned.apk")
 java -jar "$BT/lib/apksigner.jar" sign "${SIGN_ARGS[@]}"
 
 echo "OK -> $ROOT/HaloControlPub.apk"

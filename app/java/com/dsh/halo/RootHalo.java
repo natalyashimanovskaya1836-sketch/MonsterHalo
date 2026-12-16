@@ -25,10 +25,11 @@ public final class RootHalo {
         hasRoot = false;
         try {
             Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", "id"});
+            if (!p.waitFor(6, TimeUnit.SECONDS)) { p.destroy(); return false; }
             java.io.BufferedReader r = new java.io.BufferedReader(
                     new java.io.InputStreamReader(p.getInputStream()));
             String line = r.readLine();
-            if (!p.waitFor(6, TimeUnit.SECONDS)) { p.destroy(); return false; }
+            r.close();
             hasRoot = line != null && line.contains("uid=0");
             android.util.Log.e("HALODIAG", "root check: " + line + " code=" + p.exitValue());
         } catch (Throwable t) {
