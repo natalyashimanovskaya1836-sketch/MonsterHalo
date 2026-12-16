@@ -294,7 +294,8 @@ static void apply_effective(const char *why) {
     int period = speed_ms >= 300 ? speed_ms : 2000;
     const char *tag = "base";
 
-    if (stages_n > 0) {
+    // 顶部光环开关关掉（mode=11）就全灭：此时多段不再覆盖，也不推进
+    if (mode_code != 11 && stages_n > 0) {
         if (g_stage_idx >= stages_n) g_stage_idx = 0;
         mode = st_mode[g_stage_idx];
         for (int i = 0; i < 4; i++) base[i] = st_color[g_stage_idx];
@@ -467,14 +468,19 @@ static void *watcher(void *arg) {
             apply_effective("prefs");
         }
         // stages 到点切段。stage_loop=0 时只播一轮，停在最后一段。
+        // 光环关掉（mode=11）时切段暂停，重新打开后从当前段重新计时。
         if (stages_n > 0) {
-            long long at = g_stage_at;
-            if (at == 0) { g_stage_at = now_ms(); at = g_stage_at; }
-            if (now_ms() - at >= st_ms[g_stage_idx % stages_n]) {
-                if (stage_loop || g_stage_idx + 1 < stages_n) {
-                    g_stage_idx = (g_stage_idx + 1) % stages_n;
-                    g_stage_at = now_ms();
-                    apply_effective("stage-tick");
+            if (mode_code == 11) {
+                g_stage_at = now_ms();
+            } else {
+                long long at = g_stage_at;
+                if (at == 0) { g_stage_at = now_ms(); at = g_stage_at; }
+                if (now_ms() - at >= st_ms[g_stage_idx % stages_n]) {
+                    if (stage_loop || g_stage_idx + 1 < stages_n) {
+                        g_stage_idx = (g_stage_idx + 1) % stages_n;
+                        g_stage_at = now_ms();
+                        apply_effective("stage-tick");
+                    }
                 }
             }
         }
