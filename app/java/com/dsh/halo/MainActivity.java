@@ -1,0 +1,1131 @@
+/*
+ * 玩机小白，有漏洞勿喷。
+ * Monster Halo 光环控制台 —— 仅限 iQOO 13（V2408A）
+ * 仅验证于 Android 17 / PD2408D_A_17.2.13.3.W10，其它版本未测试。
+ */
+package com.dsh.halo;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.content.SharedPreferences;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.TextView;
+import android.widget.Toast;
+import android.widget.Toast;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Monster Halo 控制台。
+ *
+ * 视觉：纯黑底 + 26dp 玻璃卡片，强调色走我们自己的粉→紫→青，
+ * 顶部是实时后盖预览（HaloPreview），中间是总开关和效果选择，
+ * 下面是多段编排时间轴。所有数值仍旧只写 SharedPreferences，
+ * 执行器 halo_hook17 每 150ms 轮询，键名一个没改。
+ */
+public class MainActivity extends Activity {
+
+    // ---- 模式表 ----
+    private static final int[] EFF_MODE = {0, 1, 2, 3, 4, 5, 6, 11};
+    private static final String[] EFF_NAME = {"常亮", "呼吸", "心跳", "脉冲", "闪烁", "流光", "跑马", "关闭"};
+    private static final String[] EFF_DESC = {"恒亮", "明暗", "双跳", "闪光", "频闪", "相位", "绕圈", "全灭"};
+
+    private Ui ui;
+    private SharedPreferences sp;
+
+    // ---- 状态 ----
+    private final int[] cols = {0xFFFF2979, 0xFFFF0000, 0xFFFFD400, 0xFF9C27FF};
+    private final int[] bright = {100, 100, 100, 100};
+    private int mode = 0;
+    private int lastMode = 0;
+    private int periodMs = 2000;
+    private int amp = 100;
+    private int brightAll = 100;
+    private int u18ms = 0;
+    private boolean advOpen = false;
+    private boolean tourRunning = false;
+    private boolean stageLoop = true;
+    private final List<Stage> stages = new ArrayList();
+
+    // ---- 控件 ----
+    private HaloPreview preview;
+    private ToggleView power;
+    private TextView previewCap;
+    private LinearLayout effRow;
+    private LinearLayout lampRow;
+    private LinearLayout stageRow;
+    private LinearLayout stageBar;
+    private LinearLayout advPanel;
+    private TextView speedVal;
+    private TextView stageSummary;
+    private TextView advToggle;
+    private TextView tourBtn;
+    private TextView statusText;
+    private View statusDot;
+    private LinearLayout connectRow;
+    private TextView connectBtn;
+    private boolean starting = false;
+
+    private final Handler uiThread = new Handler(Looper.getMainLooper());
+    private long lastTick = 0;
+
+    static class Stage {
+        int mode;
+        int color;
+        int ms;
+
+        Stage(int m, int c, int t) {
+            mode = m;
+            color = c;
+            ms = t;
+        }
+    }
+
+    // ---------------- 生命周期 ----------------
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        ui = new Ui(this);
+        sp = getSharedPreferences("halo", 0);
+        load();
+        buildUi();
+        refreshAll();
+        uiThread.postDelayed(statusTick, 800);
+    }
+
+    @Override
+    protected void onDestroy() {
+        tourRunning = false;
+        uiThread.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+
+    // ---------------- 界面搭建 ----------------
+
+    /** 按下缩放 + 松手回弹 + 震动。OnTouchListener 返回 false，不影响原来的点击逻辑。 */
+    private void attachTap(final View v, final int level) {
+        v.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View view, MotionEvent e) {
+                int a = e.getActionMasked();
+                if (a == MotionEvent.ACTION_DOWN) {
+                    Fx.press(view);
+                } else if (a == MotionEvent.ACTION_UP) {
+                    Fx.release(view);
+                    Haptics.tap(MainActivity.this, level);
+                } else if (a == MotionEvent.ACTION_CANCEL) {
+                    Fx.release(view);
+                }
+                return false;
+            }
+        });
+    }
+
+    /** 滑杆拖动时的轻震，70ms 节流，避免滴滴滴。 */
+    private void tick() {
+        long now = System.currentTimeMillis();
+        if (now - lastTick < 70) return;
+        lastTick = now;
+        Haptics.tap(this, Haptics.LIGHT);
+    }
+
+    /** 未连接时显示的提示条 + 一键启动按钮。 */
+    private View connectBar() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(ui.round(0xFF1B1B21, 22));
+        row.setPadding(ui.dp(14), ui.dp(10), ui.dp(10), ui.dp(10));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.addView(ui.text("执行器未连接", 12f, Ui.SUB));
+        texts.addView(ui.text("请到面具里允许本应用", 10.5f, Ui.FAINT));
+        row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        connectBtn = ui.chip("一键启动", true);
+        connectBtn.setTextSize(12f);
+        connectBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startHook();
+            }
+        });
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-2, ui.dp(36));
+        row.addView(connectBtn, blp);
+
+        connectRow = row;
+        row.setVisibility(View.GONE);
+        return row;
+    }
+
+    /** 用 root 把内置的执行器部署到 /data/adb/monster_halo_pub 并启动。 */
+    private void startHook() {
+        if (starting) return;
+        starting = true;
+        connectBtn.setText("启动中…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String r = RootHook.start(MainActivity.this);
+                uiThread.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        starting = false;
+                        connectBtn.setText("一键启动");
+                        Toast.makeText(MainActivity.this, r, Toast.LENGTH_SHORT).show();
+                        uiThread.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (statusAgeMs() < 8000 && connectRow != null) {
+                                    connectRow.setVisibility(View.GONE);
+                                    setDotColor(Ui.GREEN);
+                                    if (statusText != null) {
+                                        statusText.setText("已连接");
+                                        statusText.setTextColor(Ui.GREEN);
+                                    }
+                                }
+                            }
+                        }, 1500);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void showDiag() {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String out = RootHook.diag(MainActivity.this);
+                uiThread.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        ScrollView sv = new ScrollView(MainActivity.this);
+                        TextView tv = new TextView(MainActivity.this);
+                        tv.setText(out);
+                        tv.setTextSize(11f);
+                        tv.setTextColor(0xFFCCCCCC);
+                        tv.setTypeface(Typeface.MONOSPACE);
+                        tv.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
+                        sv.addView(tv, new ViewGroup.LayoutParams(-1, -2));
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("诊断信息")
+                                .setView(sv)
+                                .setPositiveButton("关闭", null)
+                                .setNeutralButton("复制", new DialogInterface.OnClickListener() {
+                                    @Override
+                                    public void onClick(DialogInterface d, int w) {
+                                        try {
+                                            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                                            if (cm != null) {
+                                                cm.setPrimaryClip(ClipData.newPlainText("monster_halo_diag", out));
+                                                Toast.makeText(MainActivity.this, "已复制到剪贴板", Toast.LENGTH_SHORT).show();
+                                            }
+                                        } catch (Throwable ignored) {
+                                        }
+                                    }
+                                })
+                                .show();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void buildUi() {
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(Ui.BG);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setFillViewport(false);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(ui.dp(18), ui.dp(30), ui.dp(18), ui.dp(36));
+        sv.addView(root, new ViewGroup.LayoutParams(-1, -2));
+
+        root.addView(header(), ui.lp(-1, -2, 0, 18));
+
+        TextView redeployBtn = ui.chip("重装 / 重启执行器", true);
+        redeployBtn.setTextSize(13f);
+        redeployBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startHook();
+            }
+        });
+        attachTap(redeployBtn, Haptics.MEDIUM);
+        root.addView(redeployBtn, ui.lp(-1, ui.dp(48), 0, 10));
+
+        root.addView(connectBar(), ui.lp(-1, -2, 0, 10));
+        root.addView(previewCard(), ui.lp(-1, -2, 0, 8));
+        previewCap = ui.text("", 12f, Ui.SUB);
+        previewCap.setGravity(Gravity.CENTER);
+        root.addView(previewCap, ui.lp(-1, -2, 0, 12));
+        root.addView(powerCard(), ui.lp(-1, -2, 0, 12));
+        root.addView(effectCard(), ui.lp(-1, -2, 0, 12));
+        root.addView(stageCard(), ui.lp(-1, -2, 0, 12));
+
+        tourBtn = ui.chip("试听全部效果", false);
+        tourBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleTour();
+            }
+        });
+        attachTap(tourBtn, Haptics.MEDIUM);
+        root.addView(tourBtn, ui.lp(-1, ui.dp(50), 0, 10));
+
+        advToggle = ui.chip("高级参数  ›", false);
+        advToggle.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                advOpen = !advOpen;
+                advPanel.setVisibility(advOpen ? View.VISIBLE : View.GONE);
+                advToggle.setText(advOpen ? "高级参数  ⌄" : "高级参数  ›");
+            }
+        });
+        attachTap(advToggle, Haptics.MEDIUM);
+        root.addView(advToggle, ui.lp(-1, ui.dp(50), 0, 0));
+
+        advPanel = new LinearLayout(this);
+        advPanel.setOrientation(LinearLayout.VERTICAL);
+        advPanel.setVisibility(View.GONE);
+        advPanel.setPadding(0, ui.dp(14), 0, 0);
+        root.addView(advPanel, ui.lp(-1, -2, 0, 0));
+        buildAdvanced();
+
+        TextView diagBtn = ui.chip("诊断信息", false);
+        diagBtn.setTextSize(12f);
+        diagBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showDiag();
+            }
+        });
+        attachTap(diagBtn, Haptics.LIGHT);
+        root.addView(diagBtn, ui.lp(-1, ui.dp(44), 0, 0));
+
+
+        LinearLayout foot = new LinearLayout(this);
+        foot.setOrientation(LinearLayout.VERTICAL);
+        foot.setGravity(Gravity.CENTER);
+        TextView ft0 = ui.text("仅适用于 iQOO 13（V2408A）", 11f, Ui.FAINT);
+        ft0.setGravity(Gravity.CENTER);
+        foot.addView(ft0);
+
+        TextView ft1 = ui.text("仅在 Android 17 / PD2408D_A_17.2.13.3.W10 测试过，其余系统版本不保证", 10f, Ui.FAINT);
+        ft1.setGravity(Gravity.CENTER);
+        foot.addView(ft1, ui.lp(-1, -2, 3, 0));
+
+        TextView ft = ui.text("灯效由后盖硬件直驱，App 只下参数", 10.5f, Ui.FAINT);
+        ft.setGravity(Gravity.CENTER);
+        foot.addView(ft, ui.lp(-1, -2, 3, 0));
+        root.addView(foot, ui.lp(-1, -2, 22, 0));
+
+        setContentView(sv);
+    }
+
+    private View header() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(ui.dp(2), 0, ui.dp(2), 0);
+
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+
+        TextView t = ui.text("Monster Halo", 31f, Ui.TEXT);
+        t.setTypeface(Ui.BLACK);
+        t.setLetterSpacing(-0.02f);
+        Ui.gradient(t, new int[]{Ui.PINK, Ui.PURPLE, Ui.CYAN});
+        left.addView(t);
+
+        TextView sub = ui.text("iQOO 13 · 把光环的控制权还给用户", 11.5f, Ui.SUB);
+        sub.setLetterSpacing(0.04f);
+        left.addView(sub, ui.lp(-2, -2, 3, 0));
+
+        row.addView(left, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        LinearLayout chip = new LinearLayout(this);
+        chip.setOrientation(LinearLayout.HORIZONTAL);
+        chip.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable cg = new GradientDrawable();
+        cg.setColor(0xFF14141A);
+        cg.setCornerRadius(ui.dp(20));
+        cg.setStroke(ui.dp(1), Ui.LINE);
+        chip.setBackground(cg);
+        chip.setPadding(ui.dp(10), ui.dp(6), ui.dp(12), ui.dp(6));
+
+        statusDot = new View(this);
+        setDotColor(Ui.FAINT);
+        chip.addView(statusDot, new LinearLayout.LayoutParams(ui.dp(7), ui.dp(7)));
+
+        statusText = ui.text("连接", 11f, Ui.SUB);
+        LinearLayout.LayoutParams stp = new LinearLayout.LayoutParams(-2, -2);
+        stp.leftMargin = ui.dp(6);
+        chip.addView(statusText, stp);
+
+        row.addView(chip);
+        return row;
+    }
+
+    private View previewCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(ui.cardBg());
+        card.setClipToOutline(true);
+
+        preview = new HaloPreview(this);
+        preview.setOnLamp(new HaloPreview.OnLamp() {
+            @Override
+            public void onLamp(int i) {
+                pickColor(i);
+            }
+        });
+        card.addView(preview, new LinearLayout.LayoutParams(-1, -2));
+        return card;
+    }
+
+    private View powerCard() {
+        LinearLayout card = ui.card();
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        left.addView(ui.title("光环", 16.5f, Ui.TEXT));
+        left.addView(ui.sub("点亮后盖 Monster Halo"), ui.lp(-2, -2, 3, 0));
+        row.addView(left, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        power = new ToggleView(this);
+        power.setChecked(mode != 11);
+        power.setOnChange(new ToggleView.OnChange() {
+            @Override
+            public void on(boolean on) {
+                if (on) {
+                    mode = lastMode;
+                } else {
+                    if (mode != 11) lastMode = mode;
+                    mode = 11;
+                }
+                save();
+                refreshAll();
+            }
+        });
+        attachTap(power, Haptics.MEDIUM);
+        row.addView(power);
+
+        card.addView(row);
+        return card;
+    }
+
+    private View effectCard() {
+        LinearLayout card = ui.card();
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(ui.label("效果"), new LinearLayout.LayoutParams(0, -2, 1f));
+        effCurrent = ui.text("", 12.5f, Ui.PINK);
+        effCurrent.setTypeface(Ui.MEDIUM);
+        head.addView(effCurrent);
+        card.addView(head);
+
+        effRow = new LinearLayout(this);
+        effRow.setOrientation(LinearLayout.VERTICAL);
+        card.addView(effRow, ui.lp(-1, -2, 10, 0));
+        buildEffects();
+
+        card.addView(ui.divider());
+
+        LinearLayout sHead = new LinearLayout(this);
+        sHead.setOrientation(LinearLayout.HORIZONTAL);
+        sHead.setGravity(Gravity.CENTER_VERTICAL);
+        sHead.addView(ui.label("速度"), new LinearLayout.LayoutParams(0, -2, 1f));
+        speedVal = ui.text("", 12.5f, Ui.SUB);
+        sHead.addView(speedVal);
+        card.addView(sHead);
+
+        SeekBar speed = ui.slider(9700, Math.max(0, Math.min(9700, periodMs - 300)));
+        speed.setOnSeekBarChangeListener(new SimpleSeek() {
+            @Override
+            public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
+                if (fromUser) tick();
+                periodMs = progress + 300;
+                speedVal.setText(speedLabel());
+                if (preview != null) preview.setState(cols, bright, mode, periodMs);
+                if (previewCap != null) previewCap.setText(capText());
+                save();
+            }
+        });
+        card.addView(speed, ui.lp(-1, -2, 8, 0));
+
+        card.addView(ui.divider());
+
+        LinearLayout cHead = new LinearLayout(this);
+        cHead.setOrientation(LinearLayout.HORIZONTAL);
+        cHead.setGravity(Gravity.CENTER_VERTICAL);
+        cHead.addView(ui.label("颜色"), new LinearLayout.LayoutParams(0, -2, 1f));
+        cHead.addView(ui.text("四灯独立", 12.5f, Ui.SUB));
+        card.addView(cHead);
+
+        lampRow = new LinearLayout(this);
+        lampRow.setOrientation(LinearLayout.HORIZONTAL);
+        card.addView(lampRow, ui.lp(-1, -2, 14, 0));
+
+        TextView same = ui.chip("四灯同色", false);
+        same.setTextSize(12.5f);
+        same.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                for (int i = 1; i < 4; i++) cols[i] = cols[0];
+                refreshAll();
+                save();
+            }
+        });
+        LinearLayout.LayoutParams sameLp = new LinearLayout.LayoutParams(-2, ui.dp(38));
+        sameLp.topMargin = ui.dp(12);
+        attachTap(same, Haptics.LIGHT);
+        card.addView(same, sameLp);
+
+        return card;
+    }
+
+    private View stageCard() {
+        LinearLayout card = ui.card();
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(ui.label("多段编排"), new LinearLayout.LayoutParams(0, -2, 1f));
+
+        final TextView loop = ui.text(stageLoop ? "循环 · 开" : "循环 · 关", 12f, Ui.SUB);
+        loop.setBackground(ui.round(0xFF1B1B21, 14));
+        loop.setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4));
+        loop.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                stageLoop = !stageLoop;
+                loop.setText(stageLoop ? "循环 · 开" : "循环 · 关");
+                save();
+            }
+        });
+        attachTap(loop, Haptics.LIGHT);
+        head.addView(loop);
+        card.addView(head);
+
+        stageBar = new LinearLayout(this);
+        stageBar.setOrientation(LinearLayout.HORIZONTAL);
+        stageBar.setBackground(ui.round(0xFF1B1B21, 6));
+        card.addView(stageBar, ui.lp(-1, ui.dp(12), 12, 0));
+
+        stageSummary = ui.text("", 12f, Ui.SUB);
+        card.addView(stageSummary, ui.lp(-1, -2, 10, 0));
+
+        stageRow = new LinearLayout(this);
+        stageRow.setOrientation(LinearLayout.VERTICAL);
+        card.addView(stageRow, ui.lp(-1, -2, 8, 0));
+
+        TextView add = ui.chip("+ 添加一段", false);
+        add.setTextSize(12.5f);
+        add.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (stages.size() >= 8) return;
+                stages.add(new Stage(1, cols[0], 2000));
+                save();
+                buildStages();
+            }
+        });
+        attachTap(add, Haptics.MEDIUM);
+        card.addView(add, ui.lp(-1, ui.dp(40), 10, 0));
+
+        buildStages();
+        return card;
+    }
+
+    private void buildAdvanced() {
+        advPanel.removeAllViews();
+        LinearLayout card = ui.card();
+        card.addView(ui.eyebrow("硬件参数"));
+        advPanel.addView(card);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(ui.label("周期微调"), new LinearLayout.LayoutParams(0, -2, 1f));
+        final TextView pv = ui.text(periodMs + " ms", 12.5f, Ui.SUB);
+        head.addView(pv);
+        card.addView(head, ui.lp(-1, -2, 12, 0));
+
+        SeekBar s = ui.slider(9700, Math.max(0, Math.min(9700, periodMs - 300)));
+        s.setOnSeekBarChangeListener(new SimpleSeek() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                periodMs = progress + 300;
+                pv.setText(periodMs + " ms");
+                speedVal.setText(speedLabel());
+                if (preview != null) preview.setState(cols, bright, mode, periodMs);
+                if (previewCap != null) previewCap.setText(capText());
+                save();
+            }
+        });
+        card.addView(s, ui.lp(-1, -2, 8, 0));
+
+        LinearLayout h2 = new LinearLayout(this);
+        h2.setOrientation(LinearLayout.HORIZONTAL);
+        h2.setGravity(Gravity.CENTER_VERTICAL);
+        h2.addView(ui.label("u18 叠加"), new LinearLayout.LayoutParams(0, -2, 1f));
+        final TextView uv = ui.text(u18ms + " ms", 12.5f, Ui.SUB);
+        h2.addView(uv);
+        card.addView(h2, ui.lp(-1, -2, 16, 0));
+
+        TextView note = ui.text("叠加进芯片周期，调大会拖慢一轮。", 11f, Ui.FAINT);
+        card.addView(note, ui.lp(-1, -2, 4, 0));
+
+        SeekBar s2 = ui.slider(3000, Math.max(0, Math.min(3000, u18ms)));
+        s2.setOnSeekBarChangeListener(new SimpleSeek() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                u18ms = progress;
+                uv.setText(u18ms + " ms");
+                save();
+            }
+        });
+        card.addView(s2, ui.lp(-1, -2, 8, 0));
+    }
+
+    // ---------------- 效果网格 ----------------
+
+    private TextView effCurrent;
+
+    private void buildEffects() {
+        effRow.removeAllViews();
+        int per = 4;
+        int rows = (EFF_MODE.length + per - 1) / per;
+        for (int r = 0; r < rows; r++) {
+            LinearLayout line = new LinearLayout(this);
+            line.setOrientation(LinearLayout.HORIZONTAL);
+            for (int c = 0; c < per; c++) {
+                final int idx = r * per + c;
+                if (idx >= EFF_MODE.length) break;
+
+                LinearLayout cell = new LinearLayout(this);
+                cell.setOrientation(LinearLayout.VERTICAL);
+                cell.setGravity(Gravity.CENTER);
+                cell.setPadding(ui.dp(2), ui.dp(9), ui.dp(2), ui.dp(8));
+
+                TextView n = ui.text(EFF_NAME[idx], 13f, Ui.TEXT);
+                n.setTypeface(Ui.MEDIUM);
+                n.setGravity(Gravity.CENTER);
+                cell.addView(n);
+
+                TextView d = ui.text(EFF_DESC[idx], 9.5f, Ui.FAINT);
+                d.setGravity(Gravity.CENTER);
+                cell.addView(d, ui.lp(-2, -2, 3, 0));
+
+                attachTap(cell, idx == EFF_MODE.length - 1 ? Haptics.HEAVY : Haptics.LIGHT);
+                cell.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        stopTour();
+                        mode = EFF_MODE[idx];
+                        if (mode != 11) lastMode = mode;
+                        save();
+                        refreshAll();
+                    }
+                });
+
+                LinearLayout.LayoutParams lp =
+                        new LinearLayout.LayoutParams(0, ui.dp(60), 1f);
+                int m = ui.dp(3);
+                lp.setMargins(m, m, m, m);
+                line.addView(cell, lp);
+            }
+            effRow.addView(line);
+        }
+        refreshEffects();
+    }
+
+    private GradientDrawable cellBg(boolean on) {
+        GradientDrawable g = new GradientDrawable();
+        g.setCornerRadius(ui.dp(16));
+        if (on) {
+            g.setColors(new int[]{0x33FF3D8B, 0x33A05CFF});
+            g.setOrientation(GradientDrawable.Orientation.LEFT_RIGHT);
+            g.setStroke(ui.dp(1.4f), Ui.PINK);
+        } else {
+            g.setColor(0xFF17171C);
+            g.setStroke(ui.dp(1), 0x0AFFFFFF);
+        }
+        return g;
+    }
+
+    private void refreshEffects() {
+        if (effRow == null) return;
+        for (int r = 0; r < effRow.getChildCount(); r++) {
+            LinearLayout line = (LinearLayout) effRow.getChildAt(r);
+            for (int c = 0; c < line.getChildCount(); c++) {
+                LinearLayout cell = (LinearLayout) line.getChildAt(c);
+                int idx = r * 4 + c;
+                boolean on = idx < EFF_MODE.length && EFF_MODE[idx] == mode;
+                cell.setBackground(cellBg(on));
+                TextView n = (TextView) cell.getChildAt(0);
+                n.setTextColor(on ? 0xFFFFFFFF : Ui.TEXT);
+            }
+        }
+        if (effCurrent != null) {
+            effCurrent.setText(mode == 11 ? "已关闭" : EFF_NAME[idxOf(mode)]);
+        }
+    }
+
+    // ---------------- 色环 ----------------
+
+    private void buildLamps() {
+        lampRow.removeAllViews();
+        for (int i = 0; i < 4; i++) {
+            final int idx = i;
+            LinearLayout wrap = new LinearLayout(this);
+            wrap.setGravity(Gravity.CENTER);
+            TextView dot = ui.lampDot(i, cols[i], false);
+            dot.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    pickColor(idx);
+                }
+            });
+            attachTap(wrap, Haptics.LIGHT);
+            wrap.addView(dot, new LinearLayout.LayoutParams(ui.dp(46), ui.dp(46)));
+            lampRow.addView(wrap, new LinearLayout.LayoutParams(0, ui.dp(50), 1f));
+        }
+    }
+
+    private void refreshLamps() {
+        if (lampRow == null) return;
+        buildLamps();
+    }
+
+    private void pickColor(final int i) {
+        new ColorPicker(this, cols[i], new ColorPicker.OnPick() {
+            @Override
+            public void onPick(int c) {
+                cols[i] = c;
+                refreshAll();
+                save();
+            }
+        }).show();
+    }
+
+    // ---------------- 多段 ----------------
+
+    private void buildStages() {
+        stageBar.removeAllViews();
+        stageRow.removeAllViews();
+
+        if (stages.isEmpty()) {
+            stageBar.setVisibility(View.GONE);
+            stageSummary.setText("还没有多段。加几段，到点自动切，循环播放。");
+        } else {
+            stageBar.setVisibility(View.VISIBLE);
+            int total = 0;
+            for (Stage s : stages) total += s.ms;
+            for (int i = 0; i < stages.size(); i++) {
+                Stage s = stages.get(i);
+                View v = new View(this);
+                GradientDrawable g = new GradientDrawable();
+                g.setCornerRadius(ui.dp(4));
+                g.setColor(0xFF000000 | (s.color & 0xFFFFFF));
+                v.setBackground(g);
+                LinearLayout.LayoutParams lp =
+                        new LinearLayout.LayoutParams(0, ui.dp(10), s.ms);
+                int m = ui.dp(2);
+                lp.setMargins(m, 0, m, 0);
+                stageBar.addView(v, lp);
+            }
+            stageSummary.setText(stages.size() + " 段 · 一轮 "
+                    + String.format("%.1f", total / 1000f) + " 秒");
+        }
+
+        for (int i = 0; i < stages.size(); i++) {
+            final int idx = i;
+            final Stage s = stages.get(i);
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(ui.dp(10), ui.dp(8), ui.dp(6), ui.dp(8));
+            row.setBackground(ui.round(0xFF17171C, 15));
+
+            View sw = new View(this);
+            GradientDrawable sg = new GradientDrawable();
+            sg.setCornerRadius(ui.dp(3));
+            sg.setColor(0xFF000000 | (s.color & 0xFFFFFF));
+            sw.setBackground(sg);
+            row.addView(sw, new LinearLayout.LayoutParams(ui.dp(4), ui.dp(26)));
+
+            LinearLayout txt = new LinearLayout(this);
+            txt.setOrientation(LinearLayout.VERTICAL);
+            TextView a = ui.text((idx + 1) + "  " + EFF_NAME[idxOf(s.mode)], 13.5f, Ui.TEXT);
+            a.setTypeface(Ui.MEDIUM);
+            txt.addView(a);
+            txt.addView(ui.text(String.format("%.1f 秒", s.ms / 1000f), 10.5f, Ui.FAINT),
+                    ui.lp(-2, -2, 2, 0));
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2, 1f);
+            tlp.leftMargin = ui.dp(10);
+            row.addView(txt, tlp);
+
+            TextView del = ui.text("✕", 15f, Ui.FAINT);
+            del.setPadding(ui.dp(12), ui.dp(4), ui.dp(10), ui.dp(4));
+            attachTap(del, Haptics.HEAVY);
+            del.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    stages.remove(idx);
+                    save();
+                    buildStages();
+                }
+            });
+            row.addView(del);
+
+            attachTap(row, Haptics.LIGHT);
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    editStage(idx);
+                }
+            });
+
+            stageRow.addView(row, ui.lp(-1, ui.dp(52), 0, 6));
+        }
+    }
+
+    private void editStage(int index) {
+        final Stage st = stages.get(index);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(ui.dp(20), ui.dp(18), ui.dp(20), ui.dp(10));
+        box.setBackground(ui.round(0xFF121216, 24));
+
+        TextView title = ui.title("第 " + (index + 1) + " 段", 17f, Ui.TEXT);
+        box.addView(title);
+
+        final TextView modeLab = ui.text("", 13f, Ui.SUB);
+        box.addView(modeLab, ui.lp(-1, -2, 14, 0));
+
+        SeekBar ms = ui.slider(EFF_MODE.length - 1, idxOf(st.mode));
+        final int[] pick = {idxOf(st.mode)};
+        ms.setOnSeekBarChangeListener(new SimpleSeek() {
+            @Override
+            public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
+                pick[0] = progress;
+                modeLab.setText("效果  " + EFF_NAME[progress]);
+            }
+        });
+        modeLab.setText("效果  " + EFF_NAME[pick[0]]);
+        box.addView(ms, ui.lp(-1, -2, 4, 0));
+
+        final TextView durLab = ui.text("时长  " + String.format("%.1f 秒", st.ms / 1000f), 13f, Ui.SUB);
+        box.addView(durLab, ui.lp(-1, -2, 12, 0));
+
+        final int[] dur = {st.ms};
+        SeekBar ds = ui.slider(29500, Math.max(0, Math.min(29500, st.ms - 500)));
+        ds.setOnSeekBarChangeListener(new SimpleSeek() {
+            @Override
+            public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
+                dur[0] = progress + 500;
+                durLab.setText("时长  " + String.format("%.1f 秒", dur[0] / 1000f));
+            }
+        });
+        box.addView(ds, ui.lp(-1, -2, 4, 0));
+
+        final int[] color = {st.color};
+        TextView cbtn = ui.chip("改这一段颜色", false);
+        cbtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                new ColorPicker(MainActivity.this, color[0], new ColorPicker.OnPick() {
+                    @Override
+                    public void onPick(int c) {
+                        color[0] = c;
+                    }
+                }).show();
+            }
+        });
+        box.addView(cbtn, ui.lp(-1, ui.dp(42), 14, 0));
+
+        new AlertDialog.Builder(this)
+                .setView(box)
+                .setPositiveButton("保存", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        st.mode = EFF_MODE[pick[0]];
+                        st.ms = dur[0];
+                        st.color = color[0];
+                        save();
+                        buildStages();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    // ---------------- 试听 ----------------
+
+    private void toggleTour() {
+        tourRunning = !tourRunning;
+        if (tourRunning) {
+            tourBtn.setText("停止试听");
+            styleChip(tourBtn, true);
+            tourStep(0);
+        } else {
+            tourBtn.setText("试听全部效果");
+            styleChip(tourBtn, false);
+        }
+    }
+
+    private void stopTour() {
+        if (!tourRunning) return;
+        tourRunning = false;
+        if (tourBtn != null) {
+            tourBtn.setText("试听全部效果");
+            styleChip(tourBtn, false);
+        }
+    }
+
+    private void styleChip(TextView t, boolean primary) {
+        if (primary) {
+            GradientDrawable g = new GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT, new int[]{Ui.PINK, Ui.PURPLE});
+            g.setCornerRadius(ui.dp(24));
+            t.setBackground(g);
+            t.setTextColor(0xFFFFFFFF);
+        } else {
+            GradientDrawable g = new GradientDrawable();
+            g.setColor(Ui.CARD_HI);
+            g.setCornerRadius(ui.dp(24));
+            g.setStroke(ui.dp(1), Ui.LINE);
+            t.setBackground(g);
+            t.setTextColor(Ui.TEXT);
+        }
+    }
+
+    private void tourStep(final int n) {
+        if (!tourRunning) return;
+        mode = EFF_MODE[n % EFF_MODE.length];
+        if (mode != 11) lastMode = mode;
+        save();
+        refreshAll();
+        uiThread.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                tourStep(n + 1);
+            }
+        }, 3500L);
+    }
+
+    // ---------------- 状态 ----------------
+
+    private final Runnable statusTick = new Runnable() {
+        @Override
+        public void run() {
+            boolean live = statusAgeMs() < 8000;
+            setDotColor(live ? Ui.GREEN : 0xFF6B6B75);
+            if (statusText != null) {
+                statusText.setText(live ? "已连接" : "未连接");
+                statusText.setTextColor(live ? Ui.GREEN : Ui.FAINT);
+            }
+            if (connectRow != null) {
+                connectRow.setVisibility(live ? View.GONE : View.VISIBLE);
+            }
+            uiThread.postDelayed(this, 2000L);
+        }
+    };
+
+    private void setDotColor(int c) {
+        if (statusDot == null) return;
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(c);
+        statusDot.setBackground(g);
+    }
+
+    private File statusFile() {
+        File d = getExternalFilesDir(null);
+        return d == null ? null : new File(d, "halo_status.json");
+    }
+
+    private long statusAgeMs() {
+        File f = statusFile();
+        if (f == null || !f.exists()) return Long.MAX_VALUE;
+        return System.currentTimeMillis() - f.lastModified();
+    }
+
+    // ---------------- 数据 ----------------
+
+    private int readInt(String k, int def) {
+        return sp.getInt(k, def);
+    }
+
+    private void load() {
+        mode = readInt("mode", 0);
+        boolean ok = false;
+        for (int m : EFF_MODE) if (m == mode) ok = true;
+        if (!ok) mode = 0;
+        lastMode = readInt("last_mode", 0);
+        if (lastMode == 11) lastMode = 0;
+
+        periodMs = readInt("speed_ms", 2000);
+        if (periodMs < 300) periodMs = 2000;
+        if (periodMs > 10000) periodMs = 10000;
+
+        amp = Math.max(0, Math.min(100, readInt("amp", 100)));
+        brightAll = readInt("bright", 100);
+        brightAll = Math.max(1, Math.min(100, brightAll));
+        u18ms = Math.max(0, Math.min(3000, readInt("u18", 0)));
+
+        for (int i = 0; i < 4; i++) {
+            cols[i] = readInt("p" + i, cols[i]);
+            bright[i] = Math.max(1, Math.min(100, readInt("b" + i, brightAll)));
+        }
+
+        stageLoop = readInt("stage_loop", 1) != 0;
+
+        stages.clear();
+        String s = sp.getString("stages", "");
+        if (s != null && s.length() > 0) {
+            for (String part : s.split(";")) {
+                String[] f = part.split(":");
+                if (f.length != 3) continue;
+                try {
+                    stages.add(new Stage(Integer.parseInt(f[0]),
+                            (Integer.parseInt(f[1], 16) & 0xFFFFFF) | 0xFF000000,
+                            Integer.parseInt(f[2])));
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private final Runnable saveTask = new Runnable() {
+        @Override
+        public void run() {
+            doSave();
+        }
+    };
+
+    private void save() {
+        uiThread.removeCallbacks(saveTask);
+        uiThread.postDelayed(saveTask, 250L);
+    }
+
+    private void doSave() {
+        SharedPreferences.Editor e = sp.edit();
+        e.putInt("mode", mode);
+        e.putInt("last_mode", lastMode);
+        e.putInt("speed_ms", periodMs);
+        e.putInt("t1", periodMs);
+        e.putInt("t3", periodMs);
+        e.putInt("amp", amp);
+        e.putInt("bright", brightAll);
+        e.putInt("u18", u18ms);
+        e.putInt("p0", cols[0]);
+        e.putInt("p1", cols[1]);
+        e.putInt("p2", cols[2]);
+        e.putInt("p3", cols[3]);
+        e.putInt("b0", bright[0]);
+        e.putInt("b1", bright[1]);
+        e.putInt("b2", bright[2]);
+        e.putInt("b3", bright[3]);
+
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < stages.size(); i++) {
+            Stage st = stages.get(i);
+            if (i > 0) sb.append(';');
+            sb.append(st.mode).append(':')
+              .append(String.format("%06X", st.color & 0xFFFFFF)).append(':')
+              .append(st.ms);
+        }
+        e.putString("stages", sb.toString());
+        e.putInt("stage_loop", stageLoop ? 1 : 0);
+        e.commit();
+    }
+
+    // ---------------- 刷新 ----------------
+
+    private void refreshAll() {
+        if (preview != null) preview.setState(cols, bright, mode, periodMs);
+        if (power != null) power.setChecked(mode != 11);
+        if (previewCap != null) previewCap.setText(capText());
+        refreshEffects();
+        refreshLamps();
+        if (speedVal != null) speedVal.setText(speedLabel());
+        buildStages();
+    }
+
+    private String capText() {
+        if (mode == 11) return "已关闭 · 光环熄灭";
+        return EFF_NAME[idxOf(mode)] + " · " + speedText();
+    }
+
+    private String speedText() {
+        if (mode == 2) return "心跳 1.2 秒";
+        if (mode == 3) return "脉冲 0.9 秒";
+        if (mode == 4) return "闪烁 0.5 秒";
+        if (mode == 0) return "恒亮";
+        if (mode == 5 || mode == 6) return "一圈 " + fmtSec(periodMs);
+        return "一轮 " + fmtSec(periodMs);
+    }
+
+    private String fmtSec(int ms) {
+        return String.format("%.1f 秒", ms / 1000f);
+    }
+
+    private String speedLabel() {
+        if (mode == 2) return "1.2 秒（定速）";
+        if (mode == 3) return "0.9 秒（定速）";
+        if (mode == 4) return "0.5 秒（定速）";
+        if (mode == 0) return "恒亮";
+        return "一圈 " + fmtSec(periodMs);
+    }
+
+    private int idxOf(int m) {
+        for (int i = 0; i < EFF_MODE.length; i++) {
+            if (EFF_MODE[i] == m) return i;
+        }
+        return 0;
+    }
+
+    // ---------------- 便捷 SeekBar ----------------
+
+    private abstract static class SimpleSeek implements SeekBar.OnSeekBarChangeListener {
+        @Override
+        public void onStartTrackingTouch(SeekBar s) {
+        }
+
+        @Override
+        public void onStopTrackingTouch(SeekBar s) {
+        }
+    }
+}

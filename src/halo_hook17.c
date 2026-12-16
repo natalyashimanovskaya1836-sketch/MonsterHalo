@@ -1,0 +1,607 @@
+/* 玩机小白，有漏洞勿喷。
+ * 仅限 iQOO 13（V2408A）· Android 17 / PD2408D_A_17.2.13.3.W10 实测。
+ */
+// halo_hook v15 (v24 逻辑) —— 多段 stages + 四场景 + 官方效果命令
+//
+// 在 v13 基础上：
+//   1. 统一 apply_effective()：场景 > stages > 基础 mode，按指纹去重，绝不重复下发
+//   2. 场景轮询线程：充电 / 来电 / 音乐 / 游戏（优先级从高到低）
+//   3. stages 多段调度：prefs.stages = "mode:color:ms;mode:color:ms;..."，每段到点切换
+//   4. 状态回写：/storage/emulated/0/Android/data/com.dsh.halo/files/halo_status.json
+//   5. 官方效果命令 0xc020760c（32 字节）备用，见 apply_official()
+//
+// 三条铁律不变：
+//   - 每次 SET 都会 cancel_work_sync + aw22xxx_led_init，绝不逐帧下发
+//   - 亮度 = 颜色 ARGB 的 A 通道
+//   - type 1/2 = Q8（毫秒×256），type 3/4 = 原始毫秒
+//
+// 用法: halo_hook [vlight-service pid]
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <signal.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <pthread.h>
+#include <time.h>
+#include <sys/ptrace.h>
+#include <sys/wait.h>
+#include <sys/uio.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <elf.h>
+#include <asm/ptrace.h>
+#include <dirent.h>
+
+static volatile sig_atomic_t g_stop = 0;
+static void on_sig(int s) { (void)s; g_stop = 1; }
+
+#define CMD_SET  0xc1387612UL
+#define CMD_EFF  0xc020760cUL
+#define CMD_STOP 0x0000760fUL
+#define SZ 312
+
+#define PREFS   "/data/user/0/com.dsh.halo/shared_prefs/halo.xml"
+#define ST_DIR  "/storage/emulated/0/Android/data/com.dsh.halo/files"
+#define ST_PATH ST_DIR "/halo_status.json"
+
+
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_fd = -1;
+static unsigned long g_blocked = 0;
+static int g_block_set = 0;   // 0=放行系统下发(只拦stop) 1=全部拦死
+static long long g_last_sys_set = 0;
+static unsigned int g_seen_cmds[12];
+static int g_seen_n = 0;
+static void note_cmd(unsigned int cmd) {
+    for (int i = 0; i < g_seen_n; i++) if (g_seen_cmds[i] == cmd) return;
+    if (g_seen_n < 12) {
+        g_seen_cmds[g_seen_n++] = cmd;
+        fprintf(stderr, "[hook] seen cmd=0x%x\n", cmd);
+    }
+}  // vlight-service 最近一次 SET 的时间
+
+// ---------- prefs ----------
+static int   mode_code = 0;
+static uint32_t cols[4] = { 0xFFFF2979u, 0xFFFF0000u, 0xFFFFD400u, 0xFF9C27FFu };
+static int   bright[4] = { 0, 0, 0, 0 };
+static int   t1 = 1000, t2 = 0, t3 = 1000, t4 = 0;
+static int   speed_ms = 0;
+static int   u18_ms = 0;
+static int   amp = 100;
+
+// 场景配置
+
+
+// 运行态
+// stages
+#define MAX_STAGES 8
+static int stages_n = 0;
+static int st_mode[MAX_STAGES];
+static uint32_t st_color[MAX_STAGES];
+static int st_ms[MAX_STAGES];
+static int stage_loop = 1;
+static char g_eff_fp[96] = "";
+static long long g_stage_at = 0;
+static int g_stage_idx = 0;
+static char g_status_scene[32] = "";
+
+static unsigned char P[SZ];
+
+// ---------- 工具 ----------
+static long long now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+static uint32_t scale_a(uint32_t argb, int pct) {
+    if (pct <= 0) return 0;
+    if (pct > 100) pct = 100;
+    uint32_t a = (argb >> 24) & 0xff;
+    a = a * (uint32_t)pct / 100u;
+    return (argb & 0xFFFFFFu) | (a << 24);
+}
+static int enc(int ms, int q8) {
+    if (ms < 0) ms = 0;
+    if (ms > 60000) ms = 60000;
+    return q8 ? ms * 256 : ms;
+}
+
+// ---------- 发包 ----------
+static void send_packet(int type, uint32_t c[4], int q8, const int t[4], int tt, int repeat) {
+    if (g_fd < 0) g_fd = open("/dev/vlight", O_RDWR);
+    if (g_fd < 0) return;
+    memset(P, 0, sizeof(P));
+    *(uint32_t *)(P + 0x00) = (uint32_t)type;
+    *(uint32_t *)(P + 0x04) = 4;
+    for (int i = 0; i < 4; i++) {
+        unsigned char *b = P + 8 + 28 * i;
+        *(uint32_t *)(b + 0)  = (uint32_t)i;
+        *(uint32_t *)(b + 4)  = c[i];
+        *(uint32_t *)(b + 8)  = (uint32_t)enc(t[0], q8);
+        *(uint32_t *)(b + 12) = (uint32_t)enc(t[1], q8);
+        *(uint32_t *)(b + 16) = (uint32_t)enc(t[2], q8);
+        *(uint32_t *)(b + 20) = (uint32_t)enc(t[3], q8);
+        *(uint32_t *)(b + 24) = (uint32_t)enc(u18_ms, q8);
+    }
+    *(uint32_t *)(P + 288) = (uint32_t)tt;
+    *(uint32_t *)(P + 292) = (uint32_t)repeat;
+    int r = ioctl(g_fd, CMD_SET, P);
+    if (r != 0) {
+        static int elog = 0;
+        if (elog < 8) {
+            elog++;
+            fprintf(stderr, "[apply] SET ioctl r=%d errno=%d (%s)\n", r, errno, strerror(errno));
+        }
+    }
+}
+
+static int read_small(const char *path, char *buf, int n);
+
+// 确保灯电源已打开。effect=0 时芯片不通电，发什么效果都不亮。
+// 写 1 = 开电源 + led_init，只在检测到 0x00 时写一次。
+static void ensure_power(void) {
+    char b[32];
+    if (read_small("/sys/class/leds/aw22xxx_led/effect", b, sizeof(b)) < 0) return;
+    if (!strstr(b, "0x00")) return;
+    int fd = open("/sys/class/leds/aw22xxx_led/effect", O_WRONLY);
+    if (fd < 0) return;
+    ssize_t w = write(fd, "1", 1);
+    (void)w;
+    close(fd);
+    usleep(120000);
+    char b2[32];
+    if (read_small("/sys/class/leds/aw22xxx_led/effect", b2, sizeof(b2)) == 0 && strstr(b2, "0x01"))
+        fprintf(stderr, "[power] effect 0x00 -> 0x01 ok\n");
+    else
+        fprintf(stderr, "[power] effect write failed (read back: %s)\n", b2);
+}
+
+
+// 通过官方 AIDL 下发效果：写 JSON 文件 -> app_process 调 HaloInject startfile
+// 不碰裸寄存器，全部参数走官方 IVivoLightManager.startLightJson
+
+// 直接写芯片寄存器（sysfs），不触发 led_init，颜色和状态都能保留
+
+// 官方 32 字节效果命令：mode 1=限时 2=按周期，bright 0-100，dur 毫秒，id 官方效果 id
+
+// ---------- 效果翻译 ----------
+// 把 (mode, colors, period, amp/bright) 翻成 type + q8 + 四个时间参数
+
+
+// ---------- 场景检测 ----------
+static int read_small(const char *path, char *buf, int n) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    int r = read(fd, buf, n - 1);
+    close(fd);
+    if (r < 0) return -1;
+    buf[r] = 0;
+    char *nl = strchr(buf, '\n');
+    if (nl) *nl = 0;
+    return 0;
+}
+
+
+
+
+
+
+
+// ---------- status 回写 ----------
+static void write_status(void) {
+    const char *sc = "idle";
+    snprintf(g_status_scene, sizeof(g_status_scene), "%s", sc);
+    char path[256], tmp[256];
+    snprintf(path, sizeof(path), "%s/.halo_status.tmp", ST_DIR);
+    snprintf(tmp, sizeof(tmp), "%s", path);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    char buf[256];
+    int n = snprintf(buf, sizeof(buf),
+                     "{\"scene\":\"%s\",\"mode\":%d,\"stages\":%d,\"ts\":%lld}\n",
+                     sc, mode_code, 0, now_ms());
+    if (write(fd, buf, n) != n) { close(fd); unlink(tmp); return; }
+    close(fd);
+    rename(tmp, ST_PATH);
+}
+
+// ---------- 生效效果 ----------
+// ---------- 官方 JSON 下发（v24） ----------
+// 效果全部走官方 startLightJson；只拦 HAL 的 stop（0x760f）。
+// 常亮 = breathing 超长 hold；呼吸 = 四段等分；流光/跑马帧时钟只读，回落常亮。
+static void col_triplet(char *out, uint32_t argb) {
+    int a = (int)((argb >> 24) & 0xff);
+    int r = (int)((argb >> 16) & 0xff) * a / 255;
+    int g = (int)((argb >> 8) & 0xff) * a / 255;
+    int b = (int)(argb & 0xff) * a / 255;
+    snprintf(out, 7, "%02X%02X%02X", r & 0xff, g & 0xff, b & 0xff);
+}
+
+static void apply_light(int mode, uint32_t c[4], int period) {
+    if (mode == 11) {
+        uint32_t z[4] = { 0, 0, 0, 0 };
+        int tz[4] = { 0, 0, 0, 0 };
+        send_packet(0, z, 0, tz, 0, -1);
+        if (g_fd >= 0) ioctl(g_fd, CMD_STOP, NULL);
+        fprintf(stderr, "[apply] off\n");
+        return;
+    }
+    // 应用 App 亮度/幅度（0 表示不缩放，沿用 v14 语义）
+    for (int i = 0; i < 4; i++) {
+        uint32_t v = c[i];
+        if (v && bright[i] > 0) v = scale_a(v, bright[i]);
+        if (v && amp < 100) v = scale_a(v, amp);
+        c[i] = v;
+    }
+    // 每通道压到 200：满值 255 触发 pwm_x over 0xff，芯片反而把通道压暗
+    uint32_t cc[4];
+    for (int i = 0; i < 4; i++) {
+        int r = (int)((c[i] >> 16) & 0xff), g = (int)((c[i] >> 8) & 0xff), b = (int)(c[i] & 0xff);
+        if (r > 200) r = 200;
+        if (g > 200) g = 200;
+        if (b > 200) b = 200;
+        cc[i] = (c[i] & 0xFF000000u) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+    }
+    if (mode == 0 || mode == 7) {
+        // 常亮：type 0 单次下发（实测可长时间保持）
+        int tz[4] = { 1000, 0, 1000, 0 };
+        send_packet(0, cc, 0, tz, 0x7FFFFFFF, -1);
+        fprintf(stderr, "[apply] const\n");
+    } else if (mode == 5 || mode == 6 || mode == 10) {
+        // 流光/跑马：官方实测 type 5 + t=(0,period,0,0) + totalTime=0
+        int pp = period >= 300 ? period : 5000;
+        int tz[4] = { 0, pp, 0, 0 };
+        send_packet(5, cc, 0, tz, 0, -1);
+        fprintf(stderr, "[apply] flowing period=%d\n", pp);
+    } else {
+        // 呼吸/心跳/脉冲/闪烁：type 3 marquee 四段等分（四色渐变）
+        int p = period >= 300 ? period : 2000;
+        if (mode == 2) p = 1200;
+        else if (mode == 3) p = 900;
+        else if (mode == 4) p = 500;
+        int tz[4] = { p / 4, p / 4, p / 4, p / 4 };
+        send_packet(3, cc, 0, tz, 0x7FFFFFFF, -1);
+        fprintf(stderr, "[apply] breathe period=%d\n", p);
+    }
+}
+
+static void apply_effective(const char *why) {
+    pthread_mutex_lock(&g_lock);
+    if (mode_code != 11) ensure_power();
+
+    int mode = mode_code;
+    uint32_t base[4];
+    memcpy(base, cols, sizeof(base));
+    int period = speed_ms >= 300 ? speed_ms : 2000;
+    const char *tag = "base";
+
+    if (stages_n > 0) {
+        if (g_stage_idx >= stages_n) g_stage_idx = 0;
+        mode = st_mode[g_stage_idx];
+        for (int i = 0; i < 4; i++) base[i] = st_color[g_stage_idx];
+        tag = "stage";
+    }
+
+    char fp[96];
+    snprintf(fp, sizeof(fp), "%s|%d|%08X%08X%08X%08X|%d", tag, mode,
+             base[0], base[1], base[2], base[3], period);
+    if (!strcmp(fp, g_eff_fp)) {
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    snprintf(g_eff_fp, sizeof(g_eff_fp), "%s", fp);
+    apply_light(mode, base, period);
+    fprintf(stderr, "[apply] why=%s tag=%s mode=%d period=%d\n", why, tag, mode, period);
+    pthread_mutex_unlock(&g_lock);
+}
+
+// ---------- prefs ----------
+static int load_prefs_once(void);
+static const char *str_in(const char *xml, const char *name, char *out, int n) {
+    char key[80];
+    // SharedPreferences 的字符串是 <string name="x">value</string>
+    snprintf(key, sizeof(key), "<string name=\"%s\">", name);
+    const char *p = strstr(xml, key);
+    if (p) {
+        p += strlen(key);
+        const char *e = strstr(p, "</string>");
+        if (!e) return NULL;
+        int len = (int)(e - p);
+        if (len >= n) len = n - 1;
+        memcpy(out, p, len);
+        out[len] = 0;
+        return out;
+    }
+    // 兼容 <int name="x" value="..."> 形式
+    snprintf(key, sizeof(key), "name=\"%s\" value=\"", name);
+    p = strstr(xml, key);
+    if (!p) return NULL;
+    p += strlen(key);
+    const char *e = strchr(p, '"');
+    if (!e) return NULL;
+    int len = (int)(e - p);
+    if (len >= n) len = n - 1;
+    memcpy(out, p, len);
+    out[len] = 0;
+    return out;
+}
+static int parse_int(const char *xml, const char *name, int def) {
+    char key[64];
+    snprintf(key, sizeof(key), "name=\"%s\" value=\"", name);
+    const char *p = strstr(xml, key);
+    if (!p) return def;
+    p += strlen(key);
+    return atoi(p);
+}
+
+
+static void parse_stages(const char *s) {
+    stages_n = 0;
+    if (!s || !*s) return;
+    char buf[1024];
+    snprintf(buf, sizeof(buf), "%s", s);
+    char *save = NULL;
+    char *tok = strtok_r(buf, ";", &save);
+    while (tok && stages_n < MAX_STAGES) {
+        int m = 0, ms = 0;
+        unsigned long c = 0;
+        if (sscanf(tok, "%d:%lx:%d", &m, &c, &ms) == 3) {
+            if (ms < 500) ms = 500;
+            if (ms > 30000) ms = 30000;
+            st_mode[stages_n] = (m >= 0 && m <= 11) ? m : 0;
+            st_color[stages_n] = 0xFF000000u | ((uint32_t)c & 0xFFFFFFu);
+            st_ms[stages_n] = ms;
+            stages_n++;
+        }
+        tok = strtok_r(NULL, ";", &save);
+    }
+}
+
+static int load_prefs_once(void) {
+    char buf[16384];
+    int fd = open(PREFS, O_RDONLY);
+    if (fd < 0) return -1;
+    int n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return -1;
+    buf[n] = 0;
+
+    int changed = 0;
+    int om = mode_code;
+    mode_code = parse_int(buf, "mode", 0);
+    if (mode_code < 0 || mode_code > 11) mode_code = 0;
+    if (mode_code != om) changed = 1;
+
+    int v;
+    v = parse_int(buf, "p0", -1); if (v != -1) cols[0] = (uint32_t)v;
+    v = parse_int(buf, "p1", -1); if (v != -1) cols[1] = (uint32_t)v;
+    v = parse_int(buf, "p2", -1); if (v != -1) cols[2] = (uint32_t)v;
+    v = parse_int(buf, "p3", -1); if (v != -1) cols[3] = (uint32_t)v;
+    bright[0] = parse_int(buf, "b0", 0);
+    bright[1] = parse_int(buf, "b1", 0);
+    bright[2] = parse_int(buf, "b2", 0);
+    bright[3] = parse_int(buf, "b3", 0);
+    t1 = parse_int(buf, "t1", 1000);
+    t2 = parse_int(buf, "t2", 0);
+    t3 = parse_int(buf, "t3", 1000);
+    t4 = parse_int(buf, "t4", 0);
+    speed_ms = parse_int(buf, "speed_ms", 0);
+    u18_ms = parse_int(buf, "u18", 0);
+    amp = parse_int(buf, "amp", 100);
+    if (amp < 0) amp = 0;
+    if (amp > 100) amp = 100;
+    if (speed_ms >= 100) { t1 = speed_ms; t3 = speed_ms; }
+
+    int old_n = stages_n;
+    char st[1024];
+    if (str_in(buf, "stages", st, sizeof(st))) parse_stages(st);
+    else stages_n = 0;
+    stage_loop = parse_int(buf, "stage_loop", 1);
+    if (stages_n != old_n) changed = 1;
+
+    return changed;
+}
+
+// ---------- watcher ----------
+static void *watcher(void *arg) {
+    (void)arg;
+    long last_sec = 0, last_nsec = -1, last_size = -1;
+    unsigned long last_ino = 0;
+    int pending = 0;
+    long long pending_at = 0;
+    long long last_status = 0;
+    struct stat st;
+    while (!g_stop) {
+        usleep(150000);
+        if (stat(PREFS, &st) == 0) {
+            if (st.st_mtim.tv_sec != last_sec ||
+                st.st_mtim.tv_nsec != last_nsec ||
+                st.st_size != last_size ||
+                (unsigned long)st.st_ino != last_ino) {
+                last_sec = st.st_mtim.tv_sec;
+                last_nsec = st.st_mtim.tv_nsec;
+                last_size = st.st_size;
+                last_ino = (unsigned long)st.st_ino;
+                pending = 1;
+                pending_at = now_ms();
+            }
+        }
+        if (pending && now_ms() - pending_at >= 300) {
+            pending = 0;
+            load_prefs_once();
+            apply_effective("prefs");
+        }
+        // stages 到点切段
+        if (stages_n > 0 && stage_loop) {
+            long long at = g_stage_at;
+            if (at == 0) { g_stage_at = now_ms(); at = g_stage_at; }
+            if (now_ms() - at >= st_ms[g_stage_idx % stages_n]) {
+                g_stage_idx = (g_stage_idx + 1) % stages_n;
+                g_stage_at = now_ms();
+                apply_effective("stage-tick");
+            }
+        }
+        // 状态回写：App 靠这个文件的 mtime 判断执行器还在不在
+        if (now_ms() - last_status >= 2000) {
+            last_status = now_ms();
+            write_status();
+        }
+    }
+    return NULL;
+}
+
+// ---------- 场景线程 ----------
+
+// ---------- 找 vlight-service ----------
+static pid_t find_vlight_pid(void) {
+    DIR *d = opendir("/proc");
+    if (!d) return -1;
+    struct dirent *e;
+    pid_t found = -1;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+        char path[64], buf[256];
+        snprintf(path, sizeof(path), "/proc/%s/cmdline", e->d_name);
+        int fd = open(path, O_RDONLY);
+        if (fd < 0) continue;
+        int n = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n <= 0) continue;
+        buf[n] = 0;
+        if (strstr(buf, "vlight-service")) { found = (pid_t)atoi(e->d_name); break; }
+    }
+    closedir(d);
+    return found;
+}
+
+// ---------- ptrace ----------
+static int regs_read(pid_t pid, struct user_pt_regs *r) {
+    struct iovec iov = { r, sizeof(*r) };
+    return ptrace(PTRACE_GETREGSET, pid, (void *)NT_PRSTATUS, &iov);
+}
+static int regs_write(pid_t pid, struct user_pt_regs *r) {
+    struct iovec iov = { r, sizeof(*r) };
+    return ptrace(PTRACE_SETREGSET, pid, (void *)NT_PRSTATUS, &iov);
+}
+
+
+int main(int argc, char **argv) {
+    signal(SIGINT, on_sig);
+    signal(SIGTERM, on_sig);
+
+    {
+        char fb[48] = "";
+        if (read_small("/data/adb/monster_halo/filter", fb, sizeof(fb)) == 0)
+            g_block_set = (strstr(fb, "block") != NULL);
+        fprintf(stderr, "[hook] filter=%s\n", g_block_set ? "block-system" : "pass-system");
+    }
+
+    load_prefs_once();
+    g_fd = open("/dev/vlight", O_RDWR);
+    fprintf(stderr, "[hook] v15 vlight fd=%d\n", g_fd);
+
+    pthread_t tw;
+    pthread_create(&tw, NULL, watcher, NULL);
+
+    // 启动先按基础效果点一次
+    apply_effective("boot");
+
+    pid_t pid = (argc >= 2 && atoi(argv[1]) > 0) ? (pid_t)atoi(argv[1]) : find_vlight_pid();
+
+    while (!g_stop) {
+        if (pid <= 0 || kill(pid, 0) != 0) {
+            pid = find_vlight_pid();
+            usleep(1000000);
+            continue;
+        }
+        if (ptrace(PTRACE_ATTACH, pid, NULL, NULL) != 0) {
+            usleep(1000000);
+            pid = -1;
+            continue;
+        }
+        int st;
+        if (waitpid(pid, &st, __WALL) < 0) { usleep(500000); pid = -1; continue; }
+        fprintf(stderr, "[hook] attached pid=%d\n", pid);
+        pthread_mutex_lock(&g_lock);
+        g_eff_fp[0] = 0;
+        pthread_mutex_unlock(&g_lock);
+        apply_effective("attach");
+
+        ptrace(PTRACE_SETOPTIONS, pid, NULL, (void *)PTRACE_O_TRACESYSGOOD);
+        if (ptrace(PTRACE_SYSCALL, pid, NULL, NULL) != 0) {
+            ptrace(PTRACE_DETACH, pid, NULL, NULL);
+            pid = -1;
+            continue;
+        }
+
+        int in_sys = 0;
+        int gone = 0;
+        while (!g_stop && !gone) {
+            pid_t t = waitpid(pid, &st, __WALL);
+            if (t < 0) {
+                if (errno == EINTR) continue;
+                gone = 1;
+                break;
+            }
+            if (WIFEXITED(st) || WIFSIGNALED(st)) { gone = 1; break; }
+            if (!WIFSTOPPED(st)) continue;
+
+            int sig = WSTOPSIG(st);
+            if (sig == (SIGTRAP | 0x80)) {
+                struct user_pt_regs regs;
+                if (regs_read(pid, &regs) != 0) { gone = 1; break; }
+                if (!in_sys) {
+                    long nr = (long)regs.regs[8];
+                    unsigned int cmd = (unsigned int)regs.regs[1];
+                    int hit = 0;
+                    if (nr == 29) {
+                        note_cmd(cmd);
+                        if (cmd == 0xC1387612u || cmd == 0xC020760Cu) {
+                            // 官方下发：记时间，block 模式才拦
+                            g_last_sys_set = now_ms();
+                            if (g_block_set) hit = 1;
+                        } else if (cmd == 0x760fu) {
+                            if (g_block_set) {
+                                hit = 1;                       // 全拦模式
+                            } else if (mode_code != 11) {
+                                hit = 1;                       // 我们的效果在播，保护它
+                            } else {
+                                // App 是关闭的，灯归官方：
+                                // 紧跟它自己 SET 的 stop 是播完自停 -> 拦，保住效果；
+                                // 隔得久的 stop 是拔电/关开关的收场 -> 放行
+                                hit = ((now_ms() - g_last_sys_set) < 1500) ? 1 : 0;
+                            }
+                        }
+                    }
+                    if (hit) {
+                        // 外部下发一律掐死：STOP / SET / 效果命令。
+                        // 灯只认执行器直发的 /dev/vlight，系统服务和官方 App 都点不亮它。
+                        regs.regs[1] = 0;
+                        regs_write(pid, &regs);
+                        g_blocked++;
+                        if ((g_blocked & 31u) == 1u)
+                            fprintf(stderr, "[hook] blocked external ioctl cmd=0x%x total=%lu\n",
+                                    cmd, (unsigned long)g_blocked);
+                    }
+                    in_sys = 1;
+                } else {
+                    in_sys = 0;
+                }
+            }
+            int deliver = 0;
+            if (sig != (SIGTRAP | 0x80) && sig != SIGSTOP && sig != SIGTRAP) deliver = sig;
+            if (ptrace(PTRACE_SYSCALL, pid, NULL, (void *)(long)deliver) != 0) { gone = 1; break; }
+        }
+        if (!gone) ptrace(PTRACE_DETACH, pid, NULL, NULL);
+        fprintf(stderr, "[hook] service lost, reconnecting...\n");
+        pid = -1;
+        usleep(1000000);
+    }
+
+    if (g_fd >= 0) close(g_fd);
+    return 0;
+}

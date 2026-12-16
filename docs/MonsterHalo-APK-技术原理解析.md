@@ -1,0 +1,479 @@
+# Monster Halo（com.dsh.halo）APK 技术原理解析
+
+> 写于 2026-12-16 · 对应 versionName 20.4 / versionCode 204
+> 配套执行器：halo_hook17（v15 逻辑）
+> 设备：iQOO 13（V2408A）
+
+---
+
+## 一、一句话
+
+**APK 是个纯参数面板，一个像素都不碰硬件。**
+
+它只做三件事：把用户在界面上的操作写进 `SharedPreferences`、读一个状态文件、画一张实时预览图。
+真正控制灯的是 root 侧那个 C 写的执行器 `halo_hook17`——它轮询 prefs、直接给 `/dev/vlight` 发 312 字节 ioctl、并用 ptrace 拦住官方 HAL 的 stop。
+
+所以"APK 的实现原理"必须连执行器一起讲，否则只讲了一半。
+
+---
+
+## 二、系统全图
+
+```
+┌─────────────────────────────────────────────────────┐
+│  com.dsh.halo（本 APK，普通 App，无 root）            │
+│                                                     │
+│  MainActivity                                        │
+│   ├─ 效果/颜色/速度/多段 UI                      │
+│   ├─ HaloPreview  官方后盖图 + 四段光环遮罩           │
+│   ├─ ColorPicker / HueWheel  四灯取色                 │
+│   └─ load()/save() → SharedPreferences               │
+│                                                     │
+│  写：/data/user/0/com.dsh.halo/shared_prefs/halo.xml │
+│  读：.../files/halo_status.json（判在线）             │
+└──────────────────────┬──────────────────────────────┘
+                       │ 只有文件，没有 Binder/root
+                       ▼
+┌─────────────────────────────────────────────────────┐
+│  halo_hook17（root 原生进程，静态 aarch64）            │
+│                                                     │
+│  watcher 线程                                        │
+│    stat(prefs) 150ms → 变化 → 300ms 防抖 → 读 XML     │
+│    → 指纹去重 → apply_light()                        │
+│    → 多段到点切段                                     │
+│    → 每 2s 写 halo_status.json                       │
+│                                                     │
+│  apply_light()                                       │
+│    open(/dev/vlight) → ioctl(CMD_SET, 312 字节)       │
+│                                                     │
+│  ptrace 主循环                                        │
+│    PTRACE_ATTACH vlight-service                      │
+│    PTRACE_SYSCALL → 匹配 ioctl 的 cmd → 吞掉          │
+└──────────────────────┬──────────────────────────────┘
+                       ▼
+              /dev/vlight（aw22xxx LED 驱动）
+                       ▼
+                   后盖四颗灯
+```
+
+两个进程之间唯一的通信介质是 **SharedPreferences 文件**。App 没有 root，打不开 `/dev/vlight`；执行器有 root，但不负责交互。这是整套设计的核心分工。
+
+---
+
+## 三、为什么会走到这条路
+
+### 3.1 目标
+
+1. 四颗灯**各自独立**的颜色；
+2. 节奏（周期）自定义；
+3. 多段编排，到点自动切换；
+4. 常驻、不依赖 App 开着。
+
+### 3.2 官方接口做不到
+
+- 官方的 `vivo_light_service`（`vivo.app.vivolight.IVivoLightManager`）和 `startLightJson` 只支持**整套效果模板**，颜色是整环同色或官方预设渐变，没有四灯独立通道；
+- Android 标准的 `android.hardware.lights.ILightsManager`：APK 里声明了 `android.permission.LIGHTS`，但后盖光环没有注册进这个框架，拿不到。
+
+### 3.3 只有 `/dev/vlight` 能给到四灯
+
+四灯独立的能力只存在于这个字符设备的 ioctl 里（312 字节结构，见第五节）。而 `/dev/vlight` 是 root-only——**普通 App 根本打不开**。
+
+### 3.4 还需要一个人"看着"官方 HAL
+
+这是最容易被误解的一点。驱动本身没问题，问题是 **vivo 的 HAL 下发效果后 0.82 秒会自己调一次 stopLight（`0x760f`）**——因为它随后去查周期失败了，就把灯关了。这就是所有"2 秒自灭"的来源。
+
+所以光有 root 还不够，还得有一个进程 `PTRACE_ATTACH` 到 `vlight-service` 上，在 syscall 层把这个 stop 吞掉。
+
+### 3.5 结论
+
+> App 出参数 → root 执行器出权限和 312 字节 → ptrace 保住灯不被 HAL 关掉
+> → 状态文件让 App 知道它还活着。
+
+每一环都对应一个绕不过去的限制。
+
+---
+
+## 四、APK 本体
+
+### 4.1 构建
+
+`build.sh` 七步，全手工，不用 Gradle：
+
+| 步骤 | 做什么 |
+|---|---|
+| 1 | `aapt2 compile` 编 res |
+| 2 | `aapt2 link` 链接资源 + 清单 + assets，生成 `base.apk` 和 `R.java` |
+| 3 | `javac -source 8 -target 8` 编所有 Java（bootclasspath 指向 android-34 的 android.jar） |
+| 4 | `d8` 转 dex（**必须 build-tools 35 的 d8**，34 的 d8 编反编译源码会 NPE） |
+| 5 | 把 classes.dex 塞进 apk |
+| 6 | `zipalign` |
+| 7 | `apksigner` 签名（keystore：build/keystore.jks） |
+
+关键参数：
+- `--min-sdk-version 26` / `--target-sdk-version 27`
+- `--version-code 204` / `--version-name 20.4`
+- 签名 v1 + v2
+
+**安装必须先拷到 `/data/local/tmp`**——从 `/sdcard` 直接 `pm install` 会因为 system_server 对 fuse 没权限而失败：
+
+```bash
+cp /sdcard/Download/DSH-Go/光环控制台.apk /data/local/tmp/h.apk
+pm install -r -t /data/local/tmp/h.apk
+```
+
+### 4.2 代码结构
+
+```
+app/java/com/dsh/halo/
+├─ MainActivity.java   ~1000 行，界面 + 数据层
+├─ Ui.java             视觉底座：颜色、卡片、滑杆、色环、按钮
+├─ HaloPreview.java    后盖实时预览（抠图 + 四段遮罩 + 动画）
+├─ ToggleView.java     自绘开关（粉紫渐变胶囊）
+├─ ColorPicker.java    取色弹窗
+├─ HueWheel.java       二维色轮（逐像素生成位图）
+└─ ...（Fx / HaloController 等旧类，当前界面没用到）
+
+app/assets/
+├─ halo_phone.png      官方后盖图（460×434，透明底）
+└─ halo_ring0..3.png   官方光环四段遮罩（同尺寸）
+```
+
+### 4.3 界面：全代码构建，没有 XML 布局
+
+`MainActivity.onCreate()` 里用代码搭 ScrollView → LinearLayout → 各卡片。所有圆角、描边、渐变都用 `GradientDrawable` 现场生成。
+
+`Ui.java` 是统一的"视觉底座"，核心是这些常量：
+
+```java
+BG      = 0xFF060608   // 底色，比官方更黑
+CARD    = 0xFF111114   // 卡片
+CARD_HI = 0xFF1B1B21
+TEXT    = 0xFFF2F2F5
+SUB     = 0xFF8C8C95
+PINK    = 0xFFFF3D8B   // 品牌强调色（粉→紫→青渐变）
+PURPLE  = 0xFFA05CFF
+CYAN    = 0xFF29E0FF
+GREEN   = 0xFF3DDC84
+```
+
+卡片统一 26dp 圆角 + 8% 白描边（`0x14FFFFFF`）。标题 `Monster Halo` 用 `LinearGradient` 刷粉→紫→青。
+
+自绘开关 `ToggleView`：58×34dp 胶囊，开=粉紫渐变、关=深灰，220ms 缓动，拇指白圆带投影；重写 `onMeasure` 给固定尺寸，`onDraw` 自己画。
+
+滑杆 `Ui.slider()`：
+- 轨道是 `LayerDrawable`：底轨 `0xFF23232A` + `ClipDrawable` 包粉紫渐变填充
+- thumb 是 `GradientDrawable` 椭圆，白芯 + 粉色描边，`setSize(26dp, 26dp)` **必须设 intrinsic size**（用 `LayerDrawable` 做 thumb 时它没有 intrinsic，SeekBar 量不到尺寸就整根不画——这是之前的 bug）
+- 触摸区 `setMinimumHeight(48dp)`，上下 10dp padding 防裁切
+
+### 4.4 实时预览 HaloPreview（APK 里最有意思的部分）
+
+**素材来源**：不再手搓矢量，直接从官方「气氛光效」页面截图里 1:1 抠像素。
+
+| 文件 | 内容 |
+|---|---|
+| `halo_phone.png` | 机身 + 相机模组 + 四摄，460×434，透明底（泛洪抠掉卡片背景） |
+| `halo_ring0..3.png` | 官方光环按**上/右/下/左**四段切开，白色 + alpha，含官方光晕 |
+
+环的四段是这样切出来的：对每个像素算它相对环中心 `(180.5, 182)` 的角度，四个方向各给一个 `cos²` 权重并归一化，段间自动羽化。App 里给每段套一个 `PorterDuffColorFilter`，颜色就是四灯色，alpha 由当前模式算。
+
+**几何**（全部照官方卡片比例）：
+
+```java
+CARD_RATIO = 2.12f;   // 官方卡片 1028×485，视图高 = 宽 / 2.12
+BODY_W     = 0.4475f; // 机身宽 / 卡片宽
+BODY_TOP   = 0.105f;  // 机身顶 / 卡片高
+SRC_W = 460, SRC_H = 434
+```
+
+`onMeasure` 让视图高 = 宽 / 2.12；`onSizeChanged` 里算目标矩形，等比缩放素材。环中心和平滑触控点也一起换算。
+
+**动画**：一个 `ValueAnimator` 无限循环，每帧 `invalidate()`，`amps()` 按当前模式和耗时算四个 0~1 的亮度：
+
+| 模式 | 算法 |
+|---|---|
+| 0 常亮 | 全部 1 |
+| 1 呼吸 | `0.16 + 0.84 * (0.5 - 0.5·cos(2πph))` |
+| 2 心跳 | 两个尖峰：`max(pulse(ph,0.06,0.13), 0.55·pulse(ph,0.27,0.14))` |
+| 3 脉冲 | `(1-ph)^2.2`，一记尖峰长衰减 |
+| 4 闪烁 | 前一半 1，后一半 0.06 |
+| 5 流光 | 每段相位错 0.25，`cos` 亮区沿环滑动 |
+| 6 跑马 | 只有 head 一段亮，随 ph 绕圈 |
+| 11 关闭 | 全 0 |
+
+周期：心跳固定 1.2s、脉冲 0.9s、闪烁 0.5s，其余用 `speed_ms`。每段结果再乘 `bright[i]/100`。
+
+**点击**：`onTouchEvent` 算手指相对环中心的方向，映射到上/右/下/左四段，回调 `OnLamp` → 打开该灯的取色盘。
+
+**素材加载**：`getAssets().open("halo_phone.png")` → `BitmapFactory.decodeStream`。加载失败时退回画一个圆角矩形，不崩。
+
+### 4.5 数据层：SharedPreferences 协议
+
+**prefs 文件**：`/data/user/0/com.dsh.halo/shared_prefs/halo.xml`
+
+当前 App 写的键：
+
+| 键 | 含义 |
+|---|---|
+| `mode` | 效果编号（0/1/2/3/4/5/6/11） |
+| `last_mode` | 关灯前最后一个效果，用来恢复 |
+| `speed_ms` | 周期（300–10000 ms） |
+| `t1` `t3` | 兼容键，执行器读，等于 speed_ms |
+| `amp` | 幅度 0–100（对外版界面已移除） |
+| `bright` | 总亮度 1–100（对外版界面已移除） |
+| `b0`–`b3` | 四灯各自亮度 1–100 |
+| `p0`–`p3` | 四灯 ARGB 颜色 |
+| `u18` | 驱动周期叠加（0–3000 ms） |
+| `stages` | 多段，`mode:6位十六进制颜色:ms;...` |
+| `stage_loop` | 是否循环 |
+
+> 旧版还留下 `scene_on` `call_*` `chg_*` `mus_*` `game_*` `on` `effect` `hue` `sat` 等场景键，当前版本不读不写，执行器也不看。
+
+**保存**：`save()` 不直接写，250ms 防抖后 `doSave()` 一次性 `commit()`，避免拖动滑杆时把文件刷爆。
+
+**加载**：`load()` 防御性 clamp——mode 不在表里就归 0；周期 <300 回默认、>10000 截断；亮度夹 1–100；amp 夹 0–100。
+
+**多段序列化**：`stages` 字符串，如 `1:FF00AA:2000;5:00FFEE:4000`。执行器用 `strtok_r(";")` + `sscanf("%d:%lx:%d")` 解析。
+
+**效果表**：
+
+```java
+EFF_MODE = {0, 1, 2, 3, 4, 5, 6, 11};
+EFF_NAME = {"常亮","呼吸","心跳","脉冲","闪烁","流光","跑马","关闭"};
+EFF_DESC = {"恒亮","明暗","双跳","闪光","频闪","相位","绕圈","全灭"};
+```
+
+### 4.6 交互流程
+
+- **效果网格** 4×2：点一下 → `mode = EFF_MODE[idx]` → `save()` → `refreshAll()`
+- **总开关**：开=恢复 `last_mode`，关=`mode=11` 并记下 `last_mode`
+- **色环**：`buildLamps()` 生成 4 个 `TextView`，背景是"外环描边 + 内芯实色"的 LayerDrawable；点击 → `ColorPicker`
+- **多段**：时间轴色条按毫秒比例分宽，点行进 `AlertDialog` 编辑（效果/时长/颜色），✕ 删除
+- **试听**：`tourStep` 每 3.5s 切换一个效果并写 prefs
+- **高级参数**：周期微调 + u18 叠加
+
+`refreshAll()` 是统一刷新口：预览 `setState(cols, bright, mode, periodMs)`、开关状态、效果高亮、色环、速度/幅度标签、多段列表。
+
+> 对外版（`com.dsh.halo.pub`）**没有亮度/幅度界面**，这两个在实测里是失效的；prefs 键保留只为执行器兼容。
+
+### 4.7 在线状态
+
+App 每 2 秒读 `getExternalFilesDir()/halo_status.json` 的 mtime：
+
+- 文件存在且 **mtime < 8 秒** → 绿点「已连接」
+- 否则 → 灰点「未连接」
+
+执行器每 2 秒写这个文件。**这个功能之前一直是假的**——执行器里 `write_status()` 函数写了但从未被调用，所以文件停在旧时间戳，App 永远显示离线。现在已在 watcher 循环里补上调用。
+
+状态文件内容：
+
+```json
+{"scene":"idle","mode":6,"stages":0,"ts":181533231}
+```
+
+---
+
+## 五、执行器 halo_hook17
+
+### 5.1 启动
+
+```bash
+cd /data/adb/monster_halo
+setsid ./halo_hook17 >hook17.log 2>&1 </dev/null &
+```
+
+静态编译，无依赖。root 来自临时内核 root（KernelSU），**重启即丢**，所以每次重启后要手动拉起。
+
+自启模块 `/data/adb/modules/monster_halo/service.sh` 指向它，但重启期间临时 root 不在，模块实际跑不到——所以还是得手动补。
+
+### 5.2 轮询
+
+watcher 线程：
+
+1. `usleep(150000)`（150ms 一轮）
+2. `stat(prefs)` 比对 `mtime + size + inode`，有变化就置 pending
+3. pending 后等 300ms 防抖
+4. `load_prefs_once()` 读 XML、解析所有字段
+5. `apply_effective()` 算指纹（tag|mode|四个颜色|period），和上次一样就直接 return（**绝不重复下发**）
+6. 多段：`stages_n > 0 && stage_loop` 时按 `st_ms` 到点切下一段
+7. 每 2 秒 `write_status()`
+
+**为什么去重**：每次 SET 都会触发驱动 `cancel_work_sync + aw22xxx_led_init`，重复下发会出现 16ms 的过渡闪。
+
+### 5.3 模式 → 312 参数
+
+312 字节布局：
+
+```
++0    uint32 type
++4    uint32 count = 4
++8    4 × 28 字节，每灯：
+         +0  idx
+         +4  ARGB
+         +8  t1
+         +12 t2
+         +16 t3
+         +20 t4
+         +24 u18
++288  uint32 totalTime
++292  uint32 repeat
+```
+
+下发：`ioctl(fd, 0xc1387612, buf)`。`0xc1387612` = `CMD_SET`。
+
+| App mode | 名称 | 312 参数 |
+|---|---|---|
+| 0 | 常亮 | type 0，t=1000,0,1000,0，tt=0x7FFFFFFF |
+| 1 | 呼吸 | type 3，t = period/4 ×4 |
+| 2 | 心跳 | type 3，p=1200 等分 |
+| 3 | 脉冲 | type 3，p=900 等分 |
+| 4 | 闪烁 | type 3，p=500 等分 |
+| 5 | 流光 | type 5，t=0,period,0,0，tt=0 |
+| 6 | 跑马 | type 5（同流光，靠 period 区分） |
+| 11 | 关闭 | type 0 全 0 + 直发 CMD_STOP |
+
+时间参数是**原始毫秒**，不是 Q8（乘 256 会变成 128 秒渐亮，黑得看不见）。
+
+### 5.4 亮度与颜色
+
+- 颜色是 ARGB，**A 通道就是亮度**
+- 先按 `bright[i]/100` 缩放 A，再按 `amp/100` 缩放
+- 最后每通道压到 **200**：满值 255 会触发驱动 `pwm_x over 0xff`，芯片反而把通道压暗
+- 亮度值 0 在执行器里表示"不缩放"
+
+### 5.5 ptrace
+
+执行器主循环：
+
+1. `PTRACE_ATTACH` 到 `vendor.vivo.hardware.vlight-service`
+2. `PTRACE_O_TRACESYSGOOD` + `PTRACE_SYSCALL`
+3. 每条 syscall 进出都停：读 `user_pt_regs`
+4. arm64 的 syscall 号在 `x8`（`regs.regs[8]`），**ioctl = 29**
+5. ioctl 的 cmd 在 `x1`（`regs.regs[1]`）
+6. 如果 cmd 是需要吞的命令，就把 `regs[1]` 改成 0，`PTRACE_SETREGSET` 写回 → 这次 ioctl 参数非法，直接失败
+
+要吞的命令：
+
+| 命令 | 含义 |
+|---|---|
+| `0x760f` | STOP_LIGHT（官方 HAL 播完自停） |
+| `0xc1387612` | SET（官方下发效果） |
+| `0xc020760c` | 官方效果命令 |
+
+**只拦 vlight-service 的调用**——执行器自己直发 `/dev/vlight` 不经过它，完全不受影响。
+
+### 5.6 filter 开关
+
+一个文件决定拦多少：
+
+```bash
+/data/adb/monster_halo/filter
+```
+
+| 内容 | 行为 |
+|---|---|
+| `pass-system` | 只吞 STOP，放行官方 SET/EFF（系统光效正常） |
+| `block` | STOP + SET + EFF 全吞（只有我们 App 能控灯） |
+
+执行器启动时读一次。切换后要重启执行器。
+
+```bash
+echo block > /data/adb/monster_halo/filter
+kill -9 $(pidof halo_hook17)
+cd /data/adb/monster_halo && setsid ./halo_hook17 >hook17.log 2>&1 </dev/null &
+```
+
+### 5.7 状态回写
+
+每 2 秒写 `/storage/emulated/0/Android/data/com.dsh.halo/files/halo_status.json`：
+
+```json
+{"scene":"idle","mode":6,"stages":0,"ts":181533231}
+```
+
+先写 `.tmp` 再 `rename`，避免 App 读到半个文件。
+
+---
+
+## 六、一次点击的完整时序
+
+以"用户点『流光』"为例：
+
+```
+1. MainActivity 点击 → mode = 5
+2. save()  → 250ms 后 doSave()
+3. SharedPreferences 写入 mode/speed_ms/p0-p3/... → halo.xml mtime 变化
+4. watcher：150ms 轮询发现变化 → 300ms 防抖
+5. load_prefs_once() 读 XML
+6. apply_effective()：指纹变化 → apply_light(5, cols, period)
+7. open(/dev/vlight) → 填 312 字节 → ioctl(0xc1387612)
+8. 驱动收到 type 5 → flowing_effect_play → 相位表 → 灯流动
+9. 0.82s 后 HAL 调 stopLight(0x760f) → 被 ptrace 改成 cmd=0 → 失败
+10. 灯继续流动
+11. 2s 后 write_status() → halo_status.json mtime 更新
+12. App 2s 轮询看到新 mtime → 显示「已连接」
+```
+
+反过来，App 关掉时：`mode=11` → 执行器发 type 0 全 0 + `CMD_STOP` → 灯灭。
+
+---
+
+## 七、关键约束（红线）
+
+这些不是建议，是**不可违反**：
+
+| 禁止 | 后果 |
+|---|---|
+| 写 `/dev/block/*`、`rm -rf /data*`、remount rw | 硬砖，无救 |
+| 重启/关机 | 临时 root 掉，很多活干不了 |
+| 读 `/sys/class/leds/aw22xxx_led/reg` | `reg_show` 有 bug，读一次打乱芯片（灯乱/灭） |
+| 写 `0x05 / 0x0E` 寄存器 | 电源/保护，**上次过流硬重启**（文档第 17 行） |
+| kill `vlight-service`、unbind 灯驱动 | 丢状态 |
+| 传超范围参数 | brightness ≤ 100，312 通道压 200 |
+| 跑 frida-server | 会 setenforce 0 跑死系统 → 强制重启 → 掉 root |
+
+执行器当前只碰：
+- `/sys/class/leds/aw22xxx_led/effect`（读到 0x00 才写 1，写完回读）
+- `/dev/vlight` 的 312 ioctl
+- prefs / 状态文件
+
+**没有**写 0x05/0x0E、没有读 reg、没有写分区、没有 kill 服务。
+
+---
+
+## 八、已知限制
+
+- 流光各 period 的观感没逐个校准（相位表来自官方抓包，能流动，但周期不同观感不同）
+- 多段长时间循环没有做过 24h 稳定性测试
+- `snapshot` 状态文件依赖执行器在跑；执行器被杀就显示"未连接"
+- 系统光效总开关是单独一套（`vivo_rear_lighting_effects_state`），和官方页面那个开关不是一回事
+- 临时 root：重启后要手动拉起执行器
+- 安装必须走 `/data/local/tmp`，不能从 `/sdcard` 直接装
+
+---
+
+## 九、文件清单
+
+| 路径 | 说明 |
+|---|---|
+| `/root/workspace/halo/app/java/com/dsh/halo/MainActivity.java` | 界面 + 数据层 |
+| `/root/workspace/halo/app/java/com/dsh/halo/Ui.java` | 视觉底座 |
+| `/root/workspace/halo/app/java/com/dsh/halo/HaloPreview.java` | 后盖预览 |
+| `/root/workspace/halo/app/java/com/dsh/halo/ToggleView.java` | 自绘开关 |
+| `/root/workspace/halo/app/assets/halo_phone.png` | 官方后盖底图 |
+| `/root/workspace/halo/app/assets/halo_ring0..3.png` | 官方光环四段遮罩 |
+| `/root/workspace/halo/build.sh` | 构建脚本 |
+| `/root/workspace/halo/HaloControl.apk` | 构建产物 |
+| `/root/workspace/halo/haltest/halo_hook17.c` | 执行器源码 |
+| `/root/workspace/halo/haltest/halo_hook17` | 执行器产物 |
+| `/data/adb/monster_halo/halo_hook17` | 设备上的执行器 |
+| `/data/adb/monster_halo/hook17.log` | 执行器日志 |
+| `/data/adb/monster_halo/filter` | 拦截开关（pass-system / block） |
+| `/data/adb/modules/monster_halo/` | 自启模块 |
+| `/storage/emulated/0/Android/data/com.dsh.halo/files/halo_status.json` | 状态文件 |
+| `/sdcard/Download/DSH-Go/光环控制台.apk` | 最新 APK |
+
+---
+
+## 十、一句话总结
+
+**APK 是遥控器，执行器是手，SharedPreferences 是那根线，312 字节是灯听得懂的方言，ptrace 是按住官方 HAL 不让它关灯的那只手。**

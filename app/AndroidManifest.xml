@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.dsh.halo.pub">
+
+    <!-- Android 标准灯光框架：若 vivo 把光环注册进去，就能直接给任意 RGB -->
+    <uses-permission android:name="android.permission.LIGHTS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- vivo 把光环在相机 HAL 里暴露成「柔光灯」厂商 key，需要相机权限才能开会话 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <application
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:allowBackup="false"
+        android:hardwareAccelerated="true">
+
+        <activity
+            android:name="com.dsh.halo.MainActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <receiver android:name="com.dsh.halo.HaloTestReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="com.dsh.halo.TEST" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>
