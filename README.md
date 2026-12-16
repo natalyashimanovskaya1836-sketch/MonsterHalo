@@ -59,18 +59,32 @@ App (无 root)  --写-->  SharedPreferences
 | `src/halo_hook_pub.c` | 对外版执行器源码 |
 | `src/halo_hook17.c` | 自用版执行器源码 |
 | `docs/` | 技术原理解析（312 协议、ptrace、prefs 等） |
-| `build-pub.sh` / `build.sh` | 构建脚本 |
+| `build-pub.sh` | 构建脚本（对外版） |
 
 ## 构建
 
-脚本里的工具路径写死在 `ROOT=/root/workspace/...`，**要改成你自己的环境**。
+脚本用的是**仓库自己的相对路径**，不写死任何本机目录。
 
-需要：aapt2、android.jar（API 34）、**d8 必须是 build-tools 35**、apksigner、keystore。
+需要：JDK（`javac` / `java`）、Android SDK（**platform 34** + **build-tools 35**，d8 必须是 35）、`zip`、**你自己的 keystore**（仓库里不含签名密钥）。
 
 ```bash
-# 改 build-pub.sh 里的 ROOT / 工具路径后
+# 1. 没有 keystore 就先生成一个（密码自己定）
+keytool -genkey -v -keystore keystore.jks -alias halo \
+  -keyalg RSA -keysize 2048 -validity 10000
+
+# 2. 设置环境变量（按你的实际路径改）
+export ANDROID_HOME=$HOME/Android/Sdk
+export KS=$PWD/keystore.jks
+export KS_PASS='你的密码'
+export KEY_ALIAS=halo
+
+# 3. 构建
 ./build-pub.sh
 ```
+
+产物：`HaloControlPub.apk`。
+
+可选环境变量：`BT_DIR`（build-tools 目录）、`ANDROID_JAR`、`D8_JAR`、`KEY_PASS`。
 
 ## 安全边界
 

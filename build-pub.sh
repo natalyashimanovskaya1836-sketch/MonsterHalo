@@ -1,26 +1,44 @@
 #!/usr/bin/env bash
+# Monster Halo 对外版构建脚本
+# 需要：JDK（javac/java）、Android SDK（platform 34 + build-tools 35）、zip
 set -euo pipefail
-ROOT=/root/workspace/halo
-APP="$ROOT/app-pub"
-BT=/root/workspace/build/tools/android-14
-PLAT=/root/workspace/build/platform/android-34
-OUT="$ROOT/out-pub"
-QEMU=/usr/bin/qemu-x86_64-static
-SYSROOT=/root/workspace/build/amd64
-KS=/root/workspace/build/keystore.jks
-LDSO="$SYSROOT/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"
 
-run_x86() { "$QEMU" "$LDSO" --library-path "$SYSROOT/usr/lib/x86_64-linux-gnu:$SYSROOT/lib/x86_64-linux-gnu" "$@"; }
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APP="$ROOT/app"
+OUT="$ROOT/out-pub"
+
+: "${ANDROID_HOME:=${ANDROID_SDK_ROOT:-}}"
+if [ -z "${ANDROID_HOME:-}" ]; then
+  echo "错误：请先 export ANDROID_HOME 指向你的 Android SDK 目录"; exit 1
+fi
+
+BT="${BT_DIR:-$ANDROID_HOME/build-tools/35.0.0}"
+ANDROID_JAR="${ANDROID_JAR:-$ANDROID_HOME/platforms/android-34/android.jar}"
+D8_JAR="${D8_JAR:-$BT/lib/d8.jar}"
+KS="${KS:-$ROOT/keystore.jks}"
+: "${KS_PASS:?错误：请 export KS_PASS=<keystore 密码>}"
+KEY_ALIAS="${KEY_ALIAS:-}"
+KEY_PASS="${KEY_PASS:-$KS_PASS}"
+
+[ -x "$BT/aapt2" ] || { echo "找不到 aapt2：$BT/aapt2"; exit 1; }
+[ -f "$ANDROID_JAR" ] || { echo "找不到 android.jar：$ANDROID_JAR"; exit 1; }
+[ -f "$D8_JAR" ] || { echo "找不到 d8.jar：$D8_JAR（必须 build-tools 35）"; exit 1; }
+if [ ! -f "$KS" ]; then
+  echo "找不到 keystore：$KS"
+  echo "可以用 keytool 生成一个："
+  echo "  keytool -genkey -v -keystore keystore.jks -alias halo -keyalg RSA -keysize 2048 -validity 10000"
+  exit 1
+fi
 
 rm -rf "$OUT"; mkdir -p "$OUT/compiled" "$OUT/classes" "$OUT/dex" "$OUT/gen"
 
 echo "[1/7] 资源编译"
-run_x86 "$BT/aapt2" compile --dir "$APP/res" -o "$OUT/compiled/"
+"$BT/aapt2" compile --dir "$APP/res" -o "$OUT/compiled/"
 
 echo "[2/7] 资源链接"
-run_x86 "$BT/aapt2" link \
+"$BT/aapt2" link \
   -o "$OUT/base.apk" \
-  -I "$PLAT/android.jar" \
+  -I "$ANDROID_JAR" \
   -A "$APP/assets" \
   --manifest "$APP/AndroidManifest.xml" \
   --java "$OUT/gen" \
@@ -32,13 +50,13 @@ run_x86 "$BT/aapt2" link \
 
 echo "[3/7] javac"
 javac -encoding UTF-8 -source 8 -target 8 -nowarn \
-  -bootclasspath "$PLAT/android.jar:$BT/core-lambda-stubs.jar" \
+  -bootclasspath "$ANDROID_JAR:$BT/core-lambda-stubs.jar" \
   -d "$OUT/classes" \
   $(find "$APP/java" "$OUT/gen" -name '*.java')
 
 echo "[4/7] d8"
-java -cp /opt/android-sdk/build-tools/35.0.0/lib/d8.jar com.android.tools.r8.D8 \
-  --lib "$PLAT/android.jar" --min-api 26 \
+java -cp "$D8_JAR" com.android.tools.r8.D8 \
+  --lib "$ANDROID_JAR" --min-api 26 \
   --output "$OUT/dex" \
   $(find "$OUT/classes" -name '*.class')
 
@@ -47,16 +65,14 @@ cp "$OUT/base.apk" "$OUT/unsigned.apk"
 ( cd "$OUT/dex" && zip -q "$OUT/unsigned.apk" classes.dex )
 
 echo "[6/7] 对齐"
-run_x86 "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
+"$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 
 echo "[7/7] 签名"
-java -jar "$BT/lib/apksigner.jar" sign \
-  --ks "$KS" --ks-pass pass:REDACTED --key-pass pass:REDACTED \
+SIGN_ARGS=(--ks "$KS" --ks-pass "pass:$KS_PASS" --key-pass "pass:$KEY_PASS" \
   --v1-signing-enabled true --v2-signing-enabled true \
-  --out "$ROOT/HaloControlPub.apk" "$OUT/aligned.apk"
+  --out "$ROOT/HaloControlPub.apk" "$OUT/aligned.apk")
+[ -n "$KEY_ALIAS" ] && SIGN_ARGS+=(--ks-key-alias "$KEY_ALIAS")
+java -jar "$BT/lib/apksigner.jar" sign "${SIGN_ARGS[@]}"
 
-echo "OK -> $ROOT/HaloControl.apk"
+echo "OK -> $ROOT/HaloControlPub.apk"
 ls -l "$ROOT/HaloControlPub.apk"
-# 固定产物：只维护这一个文件，覆盖更新
-DEST=/sdcard/Download/DSH-Go/MonsterHalo-对外版.apk
-cp -f "$ROOT/HaloControlPub.apk" "$DEST" && echo "已更新 -> $DEST"
