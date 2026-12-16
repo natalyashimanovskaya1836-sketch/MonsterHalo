@@ -1,0 +1,87 @@
+> **玩机小白，有漏洞勿喷 😂**
+
+<h1 align="center">Monster Halo</h1>
+
+<p align="center">
+  <img src="assets/limit-badge.svg" alt="⚠️ 仅限 iQOO 13（V2408A） · Android 17 / PD2408D_A_17.2.13.3.W10">
+</p>
+
+<p align="center"><b>把光环的控制权还给用户。</b></p>
+
+> # ⚠️ 红色警告：仅限 iQOO 13（V2408A）
+> ## ⚠️ 仅在这一个系统版本上测过：**Android 17 / PD2408D_A_17.2.13.3.W10**
+> 其它机型、其它系统版本一律未验证。装错版本不会变砖，但大概率灯不亮。
+
+---
+
+## 这是什么
+
+iQOO 13 后盖 Monster Halo 光环的控制台。App 负责界面和参数，root 执行器负责实际控制灯。
+
+```
+App (无 root)  --写-->  SharedPreferences
+                              ↓ 轮询
+         halo_hook_pub (root)  --ioctl 312 字节-->  /dev/vlight
+                              ↓ ptrace
+                     vlight-service（被拦截）
+```
+
+## 已验证环境（唯一）
+
+| 项 | 值 |
+|---|---|
+| 机型 | iQOO 13（**V2408A**） |
+| 系统 | OriginOS 17.0 / **Android 17** |
+| 版本号 | **PD2408D_A_17.2.13.3.W10** |
+| root | KernelSU 临时内核 root |
+| 执行器 | `halo_hook_pub`（对外版） |
+
+## 已知不兼容
+
+- **iQOO 13 的 Android 15**（`PD2408_A_15.0.26.0.W10.V000L1`）：它的灯驱动走 `aw2027` 分支，不认 `0xC1387612`，`ioctl` 返回 `EPERM`，**实测不可用**。
+- 任何其它机型 / 系统版本：**未测试**。
+
+## 用法
+
+1. 装 `HaloControlPub.apk`（仓库内已附）
+2. 打开 App → 点「**一键启动**」→ 在面具里点允许
+3. 点页面顶部「**重装 / 重启执行器**」
+4. 选效果、调颜色
+
+> 临时 root 重启会丢。重启后要重新授权 + 再点一次一键启动。
+
+## 目录
+
+| 路径 | 说明 |
+|---|---|
+| `app/` | 对外版 Android 源码（包名 `com.dsh.halo.pub`） |
+| `app/assets/` | 官方后盖图 + 四段光环遮罩（从官方页面截图抠出） |
+| `src/halo_hook_pub.c` | 对外版执行器源码 |
+| `src/halo_hook17.c` | 自用版执行器源码 |
+| `docs/` | 技术原理解析（312 协议、ptrace、prefs 等） |
+| `build-pub.sh` / `build.sh` | 构建脚本 |
+
+## 构建
+
+脚本里的工具路径写死在 `ROOT=/root/workspace/...`，**要改成你自己的环境**。
+
+需要：aapt2、android.jar（API 34）、**d8 必须是 build-tools 35**、apksigner、keystore。
+
+```bash
+# 改 build-pub.sh 里的 ROOT / 工具路径后
+./build-pub.sh
+```
+
+## 安全边界
+
+执行器**只**做这些：
+- 读 `SharedPreferences`
+- `open("/dev/vlight")` + `ioctl(0xC1387612, 312字节)`
+- `ptrace` 挂 `vlight-service`，拦停它的 ioctl
+- 写一个状态文件
+
+**不碰**：分区、`/dev/block`、`0x05/0x0E` 寄存器、`/sys/class/leds/aw22xxx_led/reg`、系统设置、灯的 HAL 服务。
+
+## 免责
+
+仅供 iQOO 13（V2408A）+ 上述系统版本使用。需要 root，需自行承担风险。作者不提供一对一支持。
