@@ -1,222 +1,150 @@
-> **玩机小白，有漏洞勿喷 😂**
+玩机小白，有漏洞勿喷 😢
 
-<h1 align="center">Monster Halo</h1>
+# Monster Halo
 
-<p align="center">
-  <img src="assets/limit-badge.svg" alt="⚠️ 仅限 iQOO 13（V2408A） · Android 17 / PD2408D_A_17.2.13.3.W10">
-</p>
+iQOO 13（V2408A）后盖 Monster Halo 光环控制工具。Android 应用负责界面、参数和状态显示；root 执行器负责灯光下发和 HAL 停止拦截。
 
-<p align="center"><b>把光环的控制权还给用户。</b></p>
+当前版本：v21.11（versionCode 216）。
 
-> # ⚠️ 红色警告：仅限 iQOO 13（V2408A）
-> ## ⚠️ 仅在这一个系统版本上测过：**Android 17 / PD2408D_A_17.2.13.3.W10**
-> 其它机型、其它系统版本一律未验证。装错版本不会变砖，但大概率灯不亮。
-
----
-
-## 这是什么
-
-iQOO 13 后盖 Monster Halo 光环的控制台。App 负责界面和参数，root 执行器负责实际控制灯。
-
-```
-App (无 root)  --写-->  SharedPreferences
-                              ↓ 轮询
-         halo_hook_pub (root)  --ioctl 312 字节-->  /dev/vlight
-                              ↓ ptrace
-                     vlight-service（被拦截）
-```
-
-> 执行器目前只 ptrace 附加 `vlight-service` 的主线程；本机实测该服务只有一个线程。若以后它改为从其它线程下发停止命令，需要扩展为多线程跟踪。
-
-> 界面上的光环预览是示意动画，不是硬件回读。模式 1–4 实际都是 type 3 渐变（只改周期），模式 5/6 都是 type 5 流光；预览已按这个模板画。
-
-## 已验证环境（唯一）
+## 验证环境
 
 | 项 | 值 |
 |---|---|
-| 机型 | iQOO 13（**V2408A**） |
-| 系统 | OriginOS 17.0 / **Android 17** |
-| 版本号 | **PD2408D_A_17.2.13.3.W10** |
+| 机型 | iQOO 13（V2408A） |
+| 系统 | OriginOS 17.0 / Android 17 |
+| 版本号 | `PD2408D_A_17.2.13.3.W10` |
 | root | KernelSU 临时内核 root |
-| 执行器 | `halo_hook_pub`（对外版） |
+| 执行器 | `halo_hook_pub`（package `com.dsh.halo.pub`） |
 
-## 已知不兼容
+## 组成
 
-- **iQOO 13 的 Android 15**（`PD2408_A_15.0.26.0.W10.V000L1`）：它的灯驱动走 `aw2027` 分支，不认 `0xC1387612`，`ioctl` 返回 `EPERM`，**实测不可用**。
-- 任何其它机型 / 系统版本：**未测试**。
+- `app/`：Android 应用源码，包名 `com.dsh.halo.pub`，minSdk 26，targetSdk 27。
+- `app/assets/halo_hook_pub`：AArch64 静态执行器，由 `src/halo_hook_pub.c` 编译。
+- `src/halo_hook_pub.c`：对外版执行器源码。
+- `src/halo_hook17.c`：自用版执行器源码，与对外版有三处路径常量不同。
+- `docs/`：技术原理解析，包含 312 字节结构、ioctl、ptrace 和 prefs 说明。
 
-## 启动前检查
+运行方式：
 
-- **机型不是 iQOO 13（V2408A）**：App 直接拒绝启动；执行器 C 侧也会读取 `ro.product.model`，不匹配就退出。
-- **Android 17**：允许（具体系统号不同也允许尝试）。
-- **其它 Android 版本（Android 15/16 等）**：弹提示“可能不会成功”，确认后仍可继续尝试。
+```
+Android App（普通 UID）
+  ├─ 写 SharedPreferences
+  └─ 通过 su 部署并启动执行器
 
-## 用法
+halo_hook_pub（root）
+  ├─ 轮询 SharedPreferences
+  ├─ ioctl(/dev/vlight, 312 字节)
+  ├─ ptrace vlight-service，修改其 ioctl 参数
+  └─ 写状态文件
+```
 
-1. 装 `HaloControlPub.apk`（仓库内已附）
-2. 打开 App → 点「**一键启动**」→ 在面具里点允许
-3. 选效果、调颜色和亮度
+执行器只跟踪 `vlight-service` 的主线程。本机该服务只有主线程。若系统改为从其它线程下发 STOP，需要扩展跟踪范围。
 
-> 临时 root 重启会丢。重启后要重新授权 + 再点一次一键启动。
-> 只有更换执行器版本或一键启动失败时，才需要点顶部「重装 / 重启执行器」。
-> 一键启动不会覆盖已经存在的 `/data/adb/monster_halo_pub/filter`；只有文件不存在时才写默认值 `pass-system`。
-> `filter` 里的 `block` 只在光环开启时全拦；关闭光环后官方 SET/EFF 仍会放行，不会把系统官方灯效锁死。
-> `halo_hook17`（自用版）和 `halo_hook_pub` 不能同时运行；对外版一键启动会检查，如果检测到 `halo_hook17` 会拒绝启动。
+`HaloPreview` 为界面示意，不读取硬件状态。模式 1–4 对应 type 3 渐变（周期不同），模式 5/6 对应 type 5 流光。
 
-## 目录
+## 兼容性
 
-| 路径 | 说明 |
-|---|---|
-| `app/` | 对外版 Android 源码（包名 `com.dsh.halo.pub`） |
-| `app/assets/` | 官方后盖图 + 四段光环遮罩 + 预编译的 `halo_hook_pub`（由 `src/halo_hook_pub.c` 编译） |
-| `src/halo_hook_pub.c` | 对外版执行器源码 |
-| `src/halo_hook17.c` | 自用版执行器源码 |
-| `docs/` | 技术原理解析（312 协议、ptrace、prefs 等） |
-| `build-pub.sh` | 构建 APK（对外版） |
-| `build-hook.sh` | 从源码编译执行器（需要 aarch64 工具链） |
+- iQOO 13（V2408A）的 Android 15（`PD2408_A_15.0.26.0.W10.V000L1`）：灯驱动使用 `aw2027` 分支，`ioctl(0xC1387612)` 返回 `EPERM`，实测不可用。
+- 其它机型与系统版本未验证。
+
+## 机型与系统检查
+
+- App 读取 `Build.MODEL`。不包含 `V2408A` 时拒绝启动。
+- 执行器读取 `ro.product.model`。不包含 `V2408A` 时退出。
+- Android 17 放行。其它 Android 版本显示提示，确认后仍可继续尝试。
+
+## 使用
+
+1. 安装仓库中的 `HaloControlPub.apk`。
+2. 打开 App，点击「一键启动」，在 root 管理器中授权。
+3. 选择效果、颜色和亮度。
+
+补充说明：
+
+- 临时 root 在重启后失效。重启后需要重新授权并再点击一次「一键启动」。
+- 更换执行器版本或一键启动失败时，使用顶部「重装 / 重启执行器」。
+- 一键启动部署到 `/data/adb/monster_halo_pub/`，并在 `/data/local/tmp/monster_halo.lock` 申请单实例锁。
+- 一键启动不覆盖已有的 `/data/adb/monster_halo_pub/filter`。文件不存在时写入 `pass-system`。
+- `filter=block` 只在光环开启时拦截官方 SET/EFF。关闭光环（包括多段中的关闭阶段）时，官方 SET/EFF 放行。
+- `halo_hook17` 与 `halo_hook_pub` 不能同时运行。对外版一键启动前会检查 `halo_hook17`。
+- 状态文件为 `/storage/emulated/0/Android/data/com.dsh.halo.pub/files/halo_status.json`。旧执行器缺少 `attached` 字段时，App 显示「旧执行器 · 未验证」。
 
 ## 构建
 
-脚本用的是**仓库自己的相对路径**，不写死任何本机目录。
-
-需要：JDK（`javac` / `java`）、Android SDK（**platform 34** + **build-tools 35**，d8 必须是 35）、`zip`、**你自己的 keystore**（仓库里不含签名密钥）。
+需要 JDK（`javac` / `java`）、Android SDK（platform 34、build-tools 35，d8 使用 35）、`zip` 和 keystore。仓库不包含签名密钥。
 
 ```bash
-# 1. 没有 keystore 就先生成一个（密码自己定）
 keytool -genkey -v -keystore keystore.jks -alias halo \
   -keyalg RSA -keysize 2048 -validity 10000
 
-# 2. 设置环境变量（按你的实际路径改）
 export ANDROID_HOME=$HOME/Android/Sdk
 export KS=$PWD/keystore.jks
 export KS_PASS='你的密码'
 export KEY_ALIAS=halo
 
-# 3. 构建
 ./build-pub.sh
 ```
 
 产物：`HaloControlPub.apk`。
 
-可选环境变量：`BT_DIR`（build-tools 目录）、`ANDROID_JAR`、`D8_JAR`、`KEY_PASS`。
+可选环境变量：`BT_DIR`、`ANDROID_JAR`、`D8_JAR`、`KEY_PASS`。
 
 ### 构建执行器
 
-APK 里的 `app/assets/halo_hook_pub` 不是闭源二进制，它由 `src/halo_hook_pub.c` 编译得到。需要 aarch64 工具链（或在 x86 上用交叉编译器/NDK）：
+`app/assets/halo_hook_pub` 由 `src/halo_hook_pub.c` 编译：
 
 ```bash
 ./build-hook.sh
-# 等价于：gcc -static -O2 -o app/assets/halo_hook_pub src/halo_hook_pub.c -lpthread
-# 交叉编译示例：CC=aarch64-linux-gnu-gcc ./build-hook.sh
+# 交叉编译：CC=aarch64-linux-gnu-gcc ./build-hook.sh
 ```
 
-`build-hook.sh` 会在替换资产前检查编译结果是不是 AArch64 ELF；在 x86 上误用默认 `gcc` 会直接报错，现有资产不会被覆盖。
+`build-hook.sh` 编译后检查 ELF 架构。结果不是 AArch64 时退出，不替换现有资产。
 
-`src/halo_hook17.c` 是同源的自用版（只有三处路径常量不同），需要时用同样参数编译。
+`src/halo_hook17.c` 与 `src/halo_hook_pub.c` 有三处路径常量不同，使用相同编译参数。
 
 发布 APK 的签名证书 SHA-256：`8D:BF:D7:28:6E:77:2C:52:1B:3D:BF:39:77:DE:81:90:F1:3A:D8:EF:F7:39:1B:21:0B:13:FB:DB:4D:5A:CB:74`（keystore alias `wheel`）。
 
-`--target-sdk-version 27` 是历史兼容选择：本项目是旁加载、不做 Play 上架，先把已验证的旧行为留住；升级到更高 targetSdk 需要重新验证存储/权限行为。
+`--target-sdk-version 27` 是当前已验证配置。提高 targetSdk 后需要重新验证存储和权限行为。
 
-## 更新记录
+## 目录
 
-### v21.11（versionCode 216）— 2026-12-18
+| 路径 | 说明 |
+|---|---|
+| `app/` | 对外版 Android 源码 |
+| `app/assets/` | 后盖图、四段光环遮罩、预编译执行器 |
+| `src/halo_hook_pub.c` | 对外版执行器源码 |
+| `src/halo_hook17.c` | 自用版执行器源码 |
+| `build-pub.sh` | 构建 APK |
+| `build-hook.sh` | 构建执行器（需要 aarch64 工具链） |
+| `docs/` | 技术文档 |
 
-- 执行器：`filter=block` 现在只在光环开启时全拦；关闭光环（包括多段里的“关闭”阶段）强制放行官方 SET/EFF，避免关灯后官方灯效被锁死。
-- 执行器：ptrace 不再只看顶层 `mode`，而是看当前有效 mode（含多段），修掉“关闭”阶段仍拦官方 STOP 的问题。
-- 执行器：增加 `/data/local/tmp/monster_halo.lock` 单实例锁；App 启动前也会检查 `halo_hook17`，避免两个执行器同时抢灯。
-- 执行器：效果指纹没变时也会读 `effect` 节点，掉电后能重新上电（仍只读 `effect`，不碰 `reg`）。
-- App：调色盘保留当前明度；修正色轮光标位置；顶部光环开关的动画恢复正常。
-- App：旧执行器状态改为「旧执行器 · 未验证」，不再把没有 `attached` 字段的状态误报成“已连接”。
-- App：一键启动同时核对状态文件里的 `pid`，避免被旧状态文件骗成 `DEPLOY_OK`。
-- 构建：`build-hook.sh` 编译后校验 ELF 架构，避免在 x86 开发机上误换执行器资产。
-- 文档：修正 filter 切换的 `kill -9` 示例、预览算法表、状态说明和签名方案说明。
+## 执行器访问范围
 
-### v21.10（versionCode 215）— 2026-12-17
+访问项：
 
-- 删除旧的 Binder 死代码和测试 Receiver（HaloController / HaloOfficial / Effect / HaloTestReceiver / PreviewView）；APK 不再带这些旧类。
-- 预览动画改成与硬件模板一致：模式 1–4 用同一种渐变（只改周期），5/6 用同一种流光；README 说明预览不是硬件回读。
-- 文档清理：`build.sh` 改为 `build-pub.sh`，删掉 LIGHTS 权限的旧描述，更新类结构。
-- targetSdk 保持 27，并在 README 写清原因；升级更高 targetSdk 需重新验证。
+- `SharedPreferences`（`/data/user/0/com.dsh.halo.pub/shared_prefs/halo.xml`）
+- `ro.product.model`、`ro.build.display.id`（通过 `getprop`）
+- `/dev/vlight`：`ioctl(0xC1387612, 312 字节)` 下发效果；`ioctl(0x760F)` 停止
+- `vlight-service`：ptrace attach，匹配并修改需要拦截的 ioctl 参数。默认修改 STOP；`filter=block` 且光环开启时也修改 SET/EFF
+- `/sys/class/leds/aw22xxx_led/effect`：读取状态，值为 `0x00` 时写入 `1`
+- `/data/adb/monster_halo_pub/filter`：只读
+- 状态文件 `/storage/emulated/0/Android/data/com.dsh.halo.pub/files/halo_status.json`
+- 单实例锁 `/data/local/tmp/monster_halo.lock`
 
-### v21.9（versionCode 214）— 2026-12-17
+不访问：
 
-- 启动前检查：非 iQOO 13（V2408A）直接拒绝；Android 17 放行（系统号不同也放行）；其它 Android 版本弹提示，确认后可继续。
-- 执行器 C 侧也读取 `ro.product.model` 做机型检查；状态文件补上 `apply_ok` / `errno` / `pid` / `fw` / `last_ok`。
-- App 在“接管了但下发失败”时显示「已连接 · 未生效」，不再只显示绿色已连接。
-- 一键启动不再覆盖已有的 `filter` 文件。
-- 高级参数里新增「停止执行器（归还系统控制）」；README 补卸载前清理步骤。
-- 移除未使用的 CAMERA、LIGHTS 权限；README 补充 ptrace 只跟踪主线程的限制与签名证书指纹。
+- `/dev/block/*`
+- 任何分区或 `/system`
+- `/sys/class/leds/aw22xxx_led/reg`
+- 寄存器 `0x05`、`0x0E`
+- 系统设置
+- 不终止、不重启 `vlight-service`
 
-### v21.8（versionCode 213）— 2026-12-17
+## 卸载
 
-- 删除无调用方的 `RootHalo` 类和仓库里没有源码的 `app/assets/halo_push` 预编译二进制，APK 不再携带闭源 blob。
-- README 在「安全边界」里补上执行器会给灯上电、会写 `effect = 1` 这一项。
-- 新增 `build-hook.sh` 和构建执行器的说明。
+执行器是 `/data/adb/monster_halo_pub` 下的独立 root 进程。卸载 App 不会停止或删除执行器。
 
-### v21.7（versionCode 212）— 2026-12-17
-
-- 执行器退出前先等待后台线程结束，再关闭灯光设备句柄（消除一个退出瞬间的低频竞态）。
-- 配置读取上限从 16KB 提高到 64KB。
-- 一键启动：路径做单引号转义，执行器 PID 只取第一个。
-- 拖动亮度时不再无意义地重建四个色环开关。
-
-### v21.6（versionCode 211）— 2026-12-17
-
-- 关掉光环后不会被试听自动重新点亮；试听切到后台会停止。
-- 拖完亮度/速度后马上退出，最后一次修改也会保存。
-- 效果网格手动选效果 / 试听会自动暂停多段；多段卡片新增「多段 · 开/关」总开关。
-- 「已连接 / 已启动」会确认真的接管了灯光服务，不再只看进程在不在。
-- 多段列表删空再加回来从第一段重新计时；多段存在时的切段、暂停、恢复更稳定。
-- 执行器通电失败会自动重试；ptrace 配置失败会报错并重连；查找灯光服务时不再误伤别的进程。
-- 纯白颜色（-1）不再被当成“未设置”。
-- 注：关掉光环后，系统/其它 App 触发的官方灯效照常工作。
-
-### v21.5（versionCode 210）— 2026-12-17
-
-- 对外版 App 恢复「亮度」滑块（执行器早已支持，之前只是界面没给控件）。拖动即可立即改变后盖灯亮度。
-
-### v21.4（versionCode 209）— 2026-12-17
-
-- 修正：顶部「光环」开关关闭（mode=11）时一律全灭，不管有没有配置多段；多段计时暂停，重新打开后从当前段重新计时。
-- v21.3 按审计建议改成了「基础关闭但多段仍会亮」，这是错的，已按用户要求改回“关闭优先”。
-
-### v21.3（versionCode 208）— 2026-12-17
-
-代码审计后的可靠性修复：
-
-- 执行器：ptrace 的所有异常出口都会尝试 DETACH，避免 `vlight-service` 被停在 syscall-stop。
-- 执行器：效果指纹补全 `amp`、`b0`–`b3`、`u18`，只调亮度/幅度也会重新下发。
-- 执行器：ioctl 失败时不再提交指纹，改为每 2 秒自动重试。
-- 执行器：`stage_loop` 关闭时播放一轮后停在最后一段（原来直接不推进）。
-- 执行器：电源判断改用最终生效的 stage mode（该行为在 v21.4 已按用户要求改回“关闭优先”）。
-- 执行器：检查 `regs_write` 返回值、初始化 `b2`、状态文件写真实 `stages` 数量。
-- App：测试广播 Receiver 改为不导出；一键启动会验证执行器 PID；修正 RootHalo 的超时判断顺序。
-- 构建：修复 `KEY_ALIAS` 参数位置导致 `apksigner` 报错的问题。
-- 仓库：清理历史构建脚本中出现过的旧签名口令（已重写 git 历史）。签名密钥本身从未上传。
-
-### v21.2（versionCode 207）
-
-- 对外版首个公开发布版本。
-
-## 安全边界
-
-执行器**只**做这些：
-- 读 `SharedPreferences`
-- 启动时用 `getprop` 读取 `ro.product.model` / `ro.build.display.id`（机型检查与状态诊断）
-- `open("/dev/vlight")` + `ioctl(0xC1387612, 312字节)`
-- `ptrace` 挂 `vlight-service`，拦停它的 ioctl
-- 读 `/sys/class/leds/aw22xxx_led/effect`；读到 `0x00`（没通电）时写一次 `1` 给灯上电
-- 写一个状态文件
-- 用 `/data/local/tmp/monster_halo.lock` 做单实例锁（进程退出由内核释放，锁文件保留）
-
-**不碰**：分区、`/dev/block`、`0x05/0x0E` 寄存器、`/sys/class/leds/aw22xxx_led/reg`、系统设置、灯的 HAL 服务。
-
-## 卸载前
-
-执行器是 root 放在 `/data/adb/monster_halo_pub` 的独立进程，卸载 App 不会自动清理它。
-
-先在 App 的「高级参数」里点「停止执行器（归还系统控制）」（或先把光环关掉），再卸载；如果要把部署文件也清掉，在 root shell 中执行：
+先在 App 的「高级参数」中点击「停止执行器（归还系统控制）」，或先关闭光环，再卸载。需要清理部署文件时，在 root shell 中执行：
 
 ```bash
 for p in $(pidof halo_hook_pub); do kill $p; done
@@ -224,12 +152,90 @@ rm -f /data/adb/monster_halo_pub/halo_hook_pub /data/adb/monster_halo_pub/filter
 rmdir /data/adb/monster_halo_pub 2>/dev/null
 ```
 
-## 免责
+## 适用范围
 
-仅供 iQOO 13（V2408A）+ 上述系统版本使用。需要 root，需自行承担风险。作者不提供一对一支持。
+本工具仅在 iQOO 13（V2408A）与 Android 17 / `PD2408D_A_17.2.13.3.W10` 上验证。其它机型、系统版本和修改后的系统未验证。
+
+使用前请确认设备型号和系统版本与上表一致。运行需要 root 权限；临时 root 在重启后失效。
 
 ## 许可证
 
-MIT License — 见 [LICENSE](LICENSE)。
+MIT License，见 [LICENSE](LICENSE)。允许使用、修改和再分发；需要保留版权声明和许可声明。
 
-随便改、随便传，保留版权声明就行。
+## 版本记录
+
+### v21.11（versionCode 216）- 2026-12-18
+
+- 执行器：`filter=block` 仅在光环开启时拦截 SET/EFF；光环关闭或当前多段阶段为关闭时，官方 SET/EFF 放行。
+- 执行器：ptrace 使用当前有效 mode（包含多段）判断停止保护。多段关闭阶段不再拦截官方 STOP。
+- 执行器：增加 `/data/local/tmp/monster_halo.lock` 单实例锁。App 一键启动前检查 `halo_hook17`。
+- 执行器：效果指纹未变化时仍读取 `effect` 节点。检测到 `0x00` 时重新上电并下发。
+- App：调色盘保留当前明度；修正色轮光标位置；恢复顶部光环开关动画。
+- App：状态文件缺少 `attached` 时显示「旧执行器 · 未验证」。
+- App：一键启动校验状态文件中的 `pid`，避免旧状态文件返回 `DEPLOY_OK`。
+- 构建：`build-hook.sh` 校验 ELF 架构。非 AArch64 编译结果不替换现有资产。
+- 文档：修正 filter 切换示例（使用 SIGTERM）、预览算法表、状态字段和签名说明。
+
+### v21.10（versionCode 215）- 2026-12-17
+
+- 移除未使用的 Binder 类和测试 Receiver（HaloController / HaloOfficial / Effect / HaloTestReceiver / PreviewView）。
+- 预览动画与执行器模板一致：模式 1–4 为 type 3 渐变，模式 5/6 为 type 5 流光。
+- 文档：`build.sh` 改为 `build-pub.sh`，删除 LIGHTS 权限旧描述，更新类结构。
+- targetSdk 保持 27。提高前需要重新验证存储和权限行为。
+
+### v21.9（versionCode 214）- 2026-12-17
+
+- 启动检查：Build.MODEL 不包含 V2408A 时拒绝；Android 17 允许，其它版本提示后继续。
+- 执行器读取 `ro.product.model`；状态文件增加 `apply_ok` / `errno` / `pid` / `fw` / `last_ok`。
+- App 在接管但下发失败时显示「已连接 · 未生效」。
+- 一键启动保留已有的 `filter` 文件。
+- 增加「停止执行器（归还系统控制）」；README 补充卸载清理步骤。
+- 移除 CAMERA、LIGHTS 权限；README 补充主线程 ptrace 限制和签名证书指纹。
+
+### v21.8（versionCode 213）- 2026-12-17
+
+- 移除无调用方的 RootHalo 类和 `app/assets/halo_push` 预编译二进制。
+- README 说明执行器写入 `effect=1` 的范围。
+- 增加 `build-hook.sh` 及构建执行器说明。
+
+### v21.7（versionCode 212）- 2026-12-17
+
+- 执行器退出前等待 watcher 线程结束，再关闭 `/dev/vlight` 句柄。
+- 配置读取上限从 16KB 提高到 64KB。
+- 一键启动对路径做 shell 单引号转义；PID 取第一个。
+- 调整亮度时不再重建四个色环控件。
+
+### v21.6（versionCode 211）- 2026-12-17
+
+- 关闭光环后停止试听；试听进入后台时停止。
+- 亮度或速度修改后立即保存。
+- 手动选择效果或开始试听后自动暂停多段；增加多段总开关。
+- 状态检查确认执行器已 attach 灯光服务。
+- 多段列表删除后重新添加，从第一段重新计时。
+- 执行器：上电失败自动重试；ptrace 配置失败时重连；查找服务时按 cmdline argv[0] 匹配。
+- 纯白颜色（-1）按有效颜色处理。
+- 关闭光环时，系统官方灯效继续工作。
+
+### v21.5（versionCode 210）- 2026-12-17
+
+- 对外版 App 增加亮度滑块。
+
+### v21.4（versionCode 209）- 2026-12-17
+
+- 顶部「光环」关闭（mode=11）时，灯光全灭并暂停多段计时；重新打开后从当前段重新计时。
+- 移除 v21.3 的「基础关闭但多段仍点亮」行为。
+
+### v21.3（versionCode 208）- 2026-12-17
+
+- 执行器：所有异常出口尝试 DETACH。
+- 执行器：效果指纹包含 amp、b0–b3、u18。
+- 执行器：ioctl 失败时不提交指纹，每 2 秒重试。
+- 执行器：stage_loop=0 时播放一轮后停在最后一段。
+- 执行器：检查 regs_write 返回值；初始化 b2；状态文件写入真实 stages 数量。
+- App：测试广播 Receiver 改为不导出；一键启动校验执行器 PID；修正 RootHalo 超时判断顺序。
+- 构建：修复 KEY_ALIAS 参数顺序。
+- 仓库：重写历史以移除构建脚本中的旧签名口令；签名密钥未上传。
+
+### v21.2（versionCode 207）
+
+- 对外版首个发布版本。
