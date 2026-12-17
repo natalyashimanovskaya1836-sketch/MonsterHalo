@@ -60,6 +60,8 @@ App (无 root)  --写-->  SharedPreferences
 > 临时 root 重启会丢。重启后要重新授权 + 再点一次一键启动。
 > 只有更换执行器版本或一键启动失败时，才需要点顶部「重装 / 重启执行器」。
 > 一键启动不会覆盖已经存在的 `/data/adb/monster_halo_pub/filter`；只有文件不存在时才写默认值 `pass-system`。
+> `filter` 里的 `block` 只在光环开启时全拦；关闭光环后官方 SET/EFF 仍会放行，不会把系统官方灯效锁死。
+> `halo_hook17`（自用版）和 `halo_hook_pub` 不能同时运行；对外版一键启动会检查，如果检测到 `halo_hook17` 会拒绝启动。
 
 ## 目录
 
@@ -108,6 +110,8 @@ APK 里的 `app/assets/halo_hook_pub` 不是闭源二进制，它由 `src/halo_h
 # 交叉编译示例：CC=aarch64-linux-gnu-gcc ./build-hook.sh
 ```
 
+`build-hook.sh` 会在替换资产前检查编译结果是不是 AArch64 ELF；在 x86 上误用默认 `gcc` 会直接报错，现有资产不会被覆盖。
+
 `src/halo_hook17.c` 是同源的自用版（只有三处路径常量不同），需要时用同样参数编译。
 
 发布 APK 的签名证书 SHA-256：`8D:BF:D7:28:6E:77:2C:52:1B:3D:BF:39:77:DE:81:90:F1:3A:D8:EF:F7:39:1B:21:0B:13:FB:DB:4D:5A:CB:74`（keystore alias `wheel`）。
@@ -115,6 +119,18 @@ APK 里的 `app/assets/halo_hook_pub` 不是闭源二进制，它由 `src/halo_h
 `--target-sdk-version 27` 是历史兼容选择：本项目是旁加载、不做 Play 上架，先把已验证的旧行为留住；升级到更高 targetSdk 需要重新验证存储/权限行为。
 
 ## 更新记录
+
+### v21.11（versionCode 216）— 2026-12-18
+
+- 执行器：`filter=block` 现在只在光环开启时全拦；关闭光环（包括多段里的“关闭”阶段）强制放行官方 SET/EFF，避免关灯后官方灯效被锁死。
+- 执行器：ptrace 不再只看顶层 `mode`，而是看当前有效 mode（含多段），修掉“关闭”阶段仍拦官方 STOP 的问题。
+- 执行器：增加 `/data/local/tmp/monster_halo.lock` 单实例锁；App 启动前也会检查 `halo_hook17`，避免两个执行器同时抢灯。
+- 执行器：效果指纹没变时也会读 `effect` 节点，掉电后能重新上电（仍只读 `effect`，不碰 `reg`）。
+- App：调色盘保留当前明度；修正色轮光标位置；顶部光环开关的动画恢复正常。
+- App：旧执行器状态改为「旧执行器 · 未验证」，不再把没有 `attached` 字段的状态误报成“已连接”。
+- App：一键启动同时核对状态文件里的 `pid`，避免被旧状态文件骗成 `DEPLOY_OK`。
+- 构建：`build-hook.sh` 编译后校验 ELF 架构，避免在 x86 开发机上误换执行器资产。
+- 文档：修正 filter 切换的 `kill -9` 示例、预览算法表、状态说明和签名方案说明。
 
 ### v21.10（versionCode 215）— 2026-12-17
 
@@ -192,6 +208,7 @@ APK 里的 `app/assets/halo_hook_pub` 不是闭源二进制，它由 `src/halo_h
 - `ptrace` 挂 `vlight-service`，拦停它的 ioctl
 - 读 `/sys/class/leds/aw22xxx_led/effect`；读到 `0x00`（没通电）时写一次 `1` 给灯上电
 - 写一个状态文件
+- 用 `/data/local/tmp/monster_halo.lock` 做单实例锁（进程退出由内核释放，锁文件保留）
 
 **不碰**：分区、`/dev/block`、`0x05/0x0E` 寄存器、`/sys/class/leds/aw22xxx_led/reg`、系统设置、灯的 HAL 服务。
 
@@ -203,7 +220,7 @@ APK 里的 `app/assets/halo_hook_pub` 不是闭源二进制，它由 `src/halo_h
 
 ```bash
 for p in $(pidof halo_hook_pub); do kill $p; done
-rm -f /data/adb/monster_halo_pub/halo_hook_pub /data/adb/monster_halo_pub/filter /data/adb/monster_halo_pub/hook17.log
+rm -f /data/adb/monster_halo_pub/halo_hook_pub /data/adb/monster_halo_pub/filter /data/adb/monster_halo_pub/hook17.log /data/local/tmp/monster_halo.lock
 rmdir /data/adb/monster_halo_pub 2>/dev/null
 ```
 

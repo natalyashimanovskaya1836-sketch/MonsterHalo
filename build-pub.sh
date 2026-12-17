@@ -30,6 +30,15 @@ if [ ! -f "$KS" ]; then
   exit 1
 fi
 
+if [ ! -s "$APP/assets/halo_hook_pub" ]; then
+  echo "错误：缺少 app/assets/halo_hook_pub（先运行 ./build-hook.sh）"; exit 1
+fi
+if command -v readelf >/dev/null 2>&1; then
+  if ! readelf -h "$APP/assets/halo_hook_pub" | grep -q 'Machine:.*AArch64'; then
+    echo "错误：app/assets/halo_hook_pub 不是 AArch64，不能打进 APK"; exit 1
+  fi
+fi
+
 rm -rf "$OUT"; mkdir -p "$OUT/compiled" "$OUT/classes" "$OUT/dex" "$OUT/gen"
 
 echo "[1/7] 资源编译"
@@ -44,8 +53,8 @@ echo "[2/7] 资源链接"
   --java "$OUT/gen" \
   --min-sdk-version 26 \
   --target-sdk-version 27 \
-  --version-code 215 \
-  --version-name "21.10" \
+  --version-code 216 \
+  --version-name "21.11" \
   $(find "$OUT/compiled" -name '*.flat' | sort)
 
 echo "[3/7] javac"

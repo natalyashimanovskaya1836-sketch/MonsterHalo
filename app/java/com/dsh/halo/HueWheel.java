@@ -108,7 +108,9 @@ public class HueWheel extends View {
         Color.colorToHSV(cur, hsv);
         float r = wheelSize * 0.46f;
         double rad = Math.toRadians(hsv[0]);
-        float rr = r * Math.max(0.04f, hsv[1]);
+        // 色轮内部饱和度是 0.45..1.0，光标必须按同一映射算半径。
+        float sat = Math.max(CORE_SAT, Math.min(1f, hsv[1]));
+        float rr = r * (sat - CORE_SAT) / (1f - CORE_SAT);
         float px = (float) (cx + Math.cos(rad) * rr);
         float py = (float) (cy + Math.sin(rad) * rr);
 

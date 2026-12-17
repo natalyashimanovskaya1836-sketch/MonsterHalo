@@ -2,7 +2,7 @@
 
 > 说明：下文里的路径均为**仓库相对路径**（如 `app/`、`src/`、`docs/`）。本文以对外版（包名 `com.dsh.halo.pub`、执行器 `halo_hook_pub`）为例。
 
-> 写于 2026-12-17 · 对应 versionName 21.10 / versionCode 215
+> 写于 2026-12-18 · 对应 versionName 21.11 / versionCode 216
 > 配套执行器：halo_hook_pub（v15 逻辑）
 > 设备：iQOO 13（V2408A）
 
@@ -12,7 +12,7 @@
 
 **APK 是个纯参数面板，一个像素都不碰硬件。**
 
-它只做三件事：把用户在界面上的操作写进 `SharedPreferences`、读一个状态文件、画一张实时预览图。
+它只做三件事：把用户在界面上的操作写进 `SharedPreferences`、读一个状态文件、画一张示意预览图。
 真正控制灯的是 root 侧那个 C 写的执行器 `halo_hook_pub`——它轮询 prefs、直接给 `/dev/vlight` 发 312 字节 ioctl、并用 ptrace 拦住官方 HAL 的 stop。
 
 所以"APK 的实现原理"必须连执行器一起讲，否则只讲了一半。
@@ -113,8 +113,9 @@
 
 关键参数：
 - `--min-sdk-version 26` / `--target-sdk-version 27`
-- `--version-code 215` / `--version-name 21.10`
-- 签名 v1 + v2
+- `--version-code 216` / `--version-name 21.11`
+- 签名 v1 + v2（apksigner 默认还会带 v3）
+- `build-hook.sh` 编译后会检查 ELF 架构，x86 结果不会覆盖执行器资产
 
 > `HaloPreview` 的动画是示意动画，不是硬件回读：模式 1–4 实际都是 type 3 渐变（只改周期），模式 5/6 都是 type 5 流光。
 
@@ -129,9 +130,9 @@ pm install -r -t /data/local/tmp/h.apk
 
 ```
 app/java/com/dsh/halo/
-├─ MainActivity.java   ~1000 行，界面 + 数据层
+├─ MainActivity.java   约 1400 行，界面 + 数据层
 ├─ Ui.java             视觉底座：颜色、卡片、滑杆、色环、按钮
-├─ HaloPreview.java    后盖实时预览（抠图 + 四段遮罩 + 动画）
+├─ HaloPreview.java    后盖示意预览（抠图 + 四段遮罩 + 动画）
 ├─ ToggleView.java     自绘开关（粉紫渐变胶囊）
 ├─ ColorPicker.java    取色弹窗
 ├─ HueWheel.java       二维色轮（逐像素生成位图）
@@ -170,7 +171,7 @@ GREEN   = 0xFF3DDC84
 - thumb 是 `GradientDrawable` 椭圆，白芯 + 粉色描边，`setSize(26dp, 26dp)` **必须设 intrinsic size**（用 `LayerDrawable` 做 thumb 时它没有 intrinsic，SeekBar 量不到尺寸就整根不画——这是之前的 bug）
 - 触摸区 `setMinimumHeight(48dp)`，上下 10dp padding 防裁切
 
-### 4.4 实时预览 HaloPreview（APK 里最有意思的部分）
+### 4.4 示意预览 HaloPreview（APK 里最有意思的部分）
 
 **素材来源**：不再手搓矢量，直接从官方「气氛光效」页面截图里 1:1 抠像素。
 
@@ -197,15 +198,13 @@ SRC_W = 460, SRC_H = 434
 | 模式 | 算法 |
 |---|---|
 | 0 常亮 | 全部 1 |
-| 1 呼吸 | `0.16 + 0.84 * (0.5 - 0.5·cos(2πph))` |
-| 2 心跳 | 两个尖峰：`max(pulse(ph,0.06,0.13), 0.55·pulse(ph,0.27,0.14))` |
-| 3 脉冲 | `(1-ph)^2.2`，一记尖峰长衰减 |
-| 4 闪烁 | 前一半 1，后一半 0.06 |
-| 5 流光 | 每段相位错 0.25，`cos` 亮区沿环滑动 |
-| 6 跑马 | 只有 head 一段亮，随 ph 绕圈 |
+| 1–4 | 同一种渐变：`0.16 + 0.84 * (0.5 - 0.5·cos(2πph))`，只是周期不同 |
+| 5/6 | 同一种流光：每段相位错 0.25，`cos` 亮区沿环滑动 |
 | 11 关闭 | 全 0 |
 
-周期：心跳固定 1.2s、脉冲 0.9s、闪烁 0.5s，其余用 `speed_ms`。每段结果再乘 `bright[i]/100`。
+周期：模式 2 固定 1.2s、3 固定 0.9s、4 固定 0.5s，其余用 `speed_ms`。每段结果再乘 `bright[i]/100`。
+
+> 模式名 2/3/4 的“心跳/脉冲/闪烁”是界面历史名称，实际硬件都是 type 3 渐变；预览与执行器模板一致，不是硬件回读。
 
 **点击**：`onTouchEvent` 算手指相对环中心的方向，映射到上/右/下/左四段，回调 `OnLamp` → 打开该灯的取色盘。
 
@@ -267,7 +266,7 @@ EFF_DESC = {"恒亮","明暗","双跳","闪光","频闪","相位","绕圈","全�
 App 每 2 秒读 `getExternalFilesDir()/halo_status.json`：
 
 - 文件 **mtime < 8 秒** 且 `"attached":1`：`"apply_ok":1` → 绿点「已连接」；`"apply_ok":0` → 琥珀点「已连接 · 未生效」
-- 老执行器（没有 `attached` / `apply_ok` 字段）时退回只看 mtime
+- 文件新鲜但没有 `attached` 字段（老执行器）：琥珀点「旧执行器 · 未验证」，不再显示“已连接”
 - 否则 → 灰点「未连接」
 
 执行器每 2 秒写这个文件；`attached` 表示是否真的 ptrace 接管了 `vlight-service`，`apply_ok` 表示最近一次下发是否成功，`errno` / `pid` / `fw` / `last_ok` 用于诊断。
@@ -291,7 +290,9 @@ setsid ./halo_hook_pub >hook17.log 2>&1 </dev/null &
 
 静态编译，无依赖。root 来自临时内核 root（KernelSU），**重启即丢**，所以每次重启后要重新授权、再点一次「一键启动」。
 
-`halo_hook_pub` 由 App 的「一键启动」自动部署到 `/data/adb/monster_halo_pub/` 并拉起（见 `RootHook.java`），不依赖自启模块。
+启动时会申请 `/data/local/tmp/monster_halo.lock` 单实例锁；已有执行器时新进程会退出。正常退出由内核释放锁；锁文件本身会保留。
+
+`halo_hook_pub` 由 App 的「一键启动」自动部署到 `/data/adb/monster_halo_pub/` 并拉起（见 `RootHook.java`），不依赖自启模块。一键启动前会检查 `halo_hook17`；自用版执行器在运行时，对外版会拒绝启动，避免两个拦截器同时存在。
 
 ### 5.2 轮询
 
@@ -359,13 +360,13 @@ watcher 线程：
 5. ioctl 的 cmd 在 `x1`（`regs.regs[1]`）
 6. 如果 cmd 是需要吞的命令，就把 `regs[1]` 改成 0，`PTRACE_SETREGSET` 写回 → 这次 ioctl 参数非法，直接失败
 
-要吞的命令：
+要吞的命令（按当前有效 mode 判断，mode=11 包括多段里的“关闭”阶段）：
 
-| 命令 | 含义 |
+| 命令 | 什么时候吞 |
 |---|---|
-| `0x760f` | STOP_LIGHT（官方 HAL 播完自停） |
-| `0xc1387612` | SET（官方下发效果） |
-| `0xc020760c` | 官方效果命令 |
+| `0x760f` | 光环开启时（保护我们的效果）；关闭时只吞系统 SET 后 1.5 秒内的自停 STOP |
+| `0xc1387612` | 仅 `filter=block` 且光环开启时；关闭光环后一律放行 |
+| `0xc020760c` | 同上，仅 `filter=block` 且光环开启时 |
 
 **只拦 vlight-service 的调用**——执行器自己直发 `/dev/vlight` 不经过它，完全不受影响。
 
@@ -379,14 +380,15 @@ watcher 线程：
 
 | 内容 | 行为 |
 |---|---|
-| `pass-system` | 只吞 STOP，放行官方 SET/EFF（系统光效正常） |
-| `block` | STOP + SET + EFF 全吞（只有我们 App 能控灯） |
+| `pass-system`（默认） | 光环开启时吞 STOP；关闭时只保护系统 SET 后 1.5 秒内的自停 STOP。官方 SET/EFF 放行。 |
+| `block` | 只在光环开启时 STOP + SET + EFF 全吞；关闭光环后官方 SET/EFF 仍然放行，不会锁死系统灯效。 |
 
-执行器启动时读一次。切换后要重启执行器。
+执行器启动时读一次。切换后要重启执行器；正常退出用 SIGTERM，让主线程 DETACH，不要用 `kill -9` 当常规步骤：
 
 ```bash
 echo block > /data/adb/monster_halo_pub/filter
-kill -9 $(pidof halo_hook_pub)
+for p in $(pidof halo_hook_pub); do kill $p; done
+sleep 2
 cd /data/adb/monster_halo_pub && setsid ./halo_hook_pub >hook17.log 2>&1 </dev/null &
 ```
 
@@ -452,7 +454,7 @@ cd /data/adb/monster_halo_pub && setsid ./halo_hook_pub >hook17.log 2>&1 </dev/n
 
 - 流光各 period 的观感没逐个校准（相位表来自官方抓包，能流动，但周期不同观感不同）
 - 多段长时间循环没有做过 24h 稳定性测试
-- `snapshot` 状态文件依赖执行器在跑；执行器被杀就显示"未连接"
+- 状态文件依赖执行器在跑；执行器被杀就显示"未连接"
 - 系统光效总开关是单独一套（`vivo_rear_lighting_effects_state`），和官方页面那个开关不是一回事
 - 临时 root：重启后要手动拉起执行器
 - 安装必须走 `/data/local/tmp`，不能从 `/sdcard` 直接装
@@ -472,11 +474,11 @@ cd /data/adb/monster_halo_pub && setsid ./halo_hook_pub >hook17.log 2>&1 </dev/n
 | `build-pub.sh` | 构建脚本 |
 | `HaloControlPub.apk` | 构建产物 |
 | `src/halo_hook_pub.c` | 执行器源码 |
-| `halo_hook_pub` | 执行器产物（自行编译生成） |
+| `halo_hook_pub` | 执行器产物（自行编译生成，APK 内为 `app/assets/halo_hook_pub`） |
 | `/data/adb/monster_halo_pub/halo_hook_pub` | 设备上的执行器 |
 | `/data/adb/monster_halo_pub/hook17.log` | 执行器日志 |
 | `/data/adb/monster_halo_pub/filter` | 拦截开关（pass-system / block） |
-
+| `/data/local/tmp/monster_halo.lock` | 单实例锁（进程退出由内核释放，文件会保留） |
 | `/storage/emulated/0/Android/data/com.dsh.halo.pub/files/halo_status.json` | 状态文件 |
 | `HaloControlPub.apk`（或自行构建的 APK） | 安装包 |
 

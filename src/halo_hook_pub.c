@@ -2,7 +2,8 @@
  * 仅限 iQOO 13（V2408A）· Android 17 / PD2408D_A_17.2.13.3.W10 实测。
  */
 // halo_hook_pub / halo_hook17（同一份逻辑，路径不同）
-// 轮询 prefs → 312 ioctl；ptrace attach vlight-service，只拦 STOP（filter=block 时拦全部）
+// 轮询 prefs → 312 ioctl；ptrace attach vlight-service，默认只拦 STOP
+// filter=block 只在“光环开启”时连官方 SET/EFF 一起拦；关闭光环后官方灯效一律放行
 // 多段：prefs.stages（字符串变化时复位计时）；stage_on 是总开关；mode=11 关灯优先
 // 状态：halo_status.json（含 attached，表示真的接管了灯光服务）
 //
@@ -28,6 +29,7 @@
 #include <sys/uio.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <elf.h>
 #include <asm/ptrace.h>
 #include <dirent.h>
@@ -48,12 +50,14 @@ static void on_sig(int s) { (void)s; g_stop = 1; }
 #define PREFS   "/data/user/0/com.dsh.halo.pub/shared_prefs/halo.xml"
 #define ST_DIR  "/storage/emulated/0/Android/data/com.dsh.halo.pub/files"
 #define ST_PATH ST_DIR "/halo_status.json"
+#define LOCK_PATH "/data/local/tmp/monster_halo.lock"
 
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_fd = -1;
+static int g_lock_fd = -1;
 static unsigned long g_blocked = 0;
-static int g_block_set = 0;   // 0=放行系统下发(只拦stop) 1=全部拦死
+static int g_block_set = 0;   // 0=只拦stop；1=光环开启时全部拦（关闭后仍放行官方）
 static long long g_last_sys_set = 0;
 static unsigned int g_seen_cmds[12];
 static int g_seen_n = 0;
@@ -89,7 +93,6 @@ static int stages_on = 1;    // 多段总开关；App 可在手动选效果/试�
 static char g_eff_fp[160] = "";
 static long long g_stage_at = 0;
 static int g_stage_idx = 0;
-static char g_status_scene[32] = "";
 
 static unsigned char P[SZ];
 
@@ -99,9 +102,15 @@ static long long now_ms(void) {
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
 }
-static int mode_snapshot(void) {
+// ptrace 主线程判断“现在是不是关灯”要用最终生效的 mode：
+// 顶层 mode=11 优先；否则多段开启时看当前 stage。这样 stage 选“关闭”时也会放行官方灯效。
+static int effective_mode_snapshot(void) {
     pthread_mutex_lock(&g_lock);
     int m = mode_code;
+    if (m != 11 && stages_n > 0 && stages_on) {
+        int idx = g_stage_idx;
+        if (idx >= 0 && idx < stages_n) m = st_mode[idx];
+    }
     pthread_mutex_unlock(&g_lock);
     return m;
 }
@@ -225,7 +234,6 @@ static int read_small(const char *path, char *buf, int n) {
 static void write_status(void) {
     int nstages = stages_n;
     const char *sc = mode_code == 11 ? "off" : ((nstages > 0 && stages_on) ? "stages" : "idle");
-    snprintf(g_status_scene, sizeof(g_status_scene), "%s", sc);
     char path[256], tmp[256];
     snprintf(path, sizeof(path), "%s/.halo_status.tmp", ST_DIR);
     snprintf(tmp, sizeof(tmp), "%s", path);
@@ -243,17 +251,6 @@ static void write_status(void) {
 }
 
 // ---------- 生效效果 ----------
-// ---------- 官方 JSON 下发（v24） ----------
-// 效果全部走官方 startLightJson；只拦 HAL 的 stop（0x760f）。
-// 常亮 = breathing 超长 hold；呼吸 = 四段等分；流光/跑马帧时钟只读，回落常亮。
-static void col_triplet(char *out, uint32_t argb) {
-    int a = (int)((argb >> 24) & 0xff);
-    int r = (int)((argb >> 16) & 0xff) * a / 255;
-    int g = (int)((argb >> 8) & 0xff) * a / 255;
-    int b = (int)(argb & 0xff) * a / 255;
-    snprintf(out, 7, "%02X%02X%02X", r & 0xff, g & 0xff, b & 0xff);
-}
-
 static int apply_light(int mode, uint32_t c[4], int period) {
     if (mode == 11) {
         uint32_t z[4] = { 0, 0, 0, 0 };
@@ -329,6 +326,14 @@ static void apply_effective(const char *why) {
     snprintf(fp, sizeof(fp), "%s|%d|%08X%08X%08X%08X|%d|%d,%d,%d,%d|%d,%d",
              tag, mode, base[0], base[1], base[2], base[3], period,
              bright[0], bright[1], bright[2], bright[3], amp, u18_ms);
+    // 指纹相同也可能被外部断电；读取 effect 是安全的（绝不碰 reg）。
+    if (mode != 11) {
+        char eff[32];
+        if (read_small("/sys/class/leds/aw22xxx_led/effect", eff, sizeof(eff)) == 0 &&
+            strstr(eff, "0x00") != NULL) {
+            g_eff_fp[0] = 0;
+        }
+    }
     if (!strcmp(fp, g_eff_fp)) {
         pthread_mutex_unlock(&g_lock);
         return;
@@ -575,7 +580,7 @@ static pid_t find_vlight_pid(void) {
     pid_t found = -1;
     while ((e = readdir(d)) != NULL) {
         if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
-        char path[64], buf[256];
+        char path[300], buf[256];
         snprintf(path, sizeof(path), "/proc/%s/cmdline", e->d_name);
         int fd = open(path, O_RDONLY);
         if (fd < 0) continue;
@@ -652,6 +657,20 @@ int main(int argc, char **argv) {
     }
     if (getprop_value("ro.build.display.id", g_fw, sizeof(g_fw)) != 0)
         g_fw[0] = 0;
+
+    // 单实例锁：pub 与自用版共用同一个 lock，同一时间只能有一个执行器。
+    // 正常退出/被杀时内核会释放 flock；锁文件本身保留。
+    g_lock_fd = open(LOCK_PATH, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (g_lock_fd < 0) {
+        fprintf(stderr, "[hook] open lock %s failed errno=%d (%s)\n",
+                LOCK_PATH, errno, strerror(errno));
+        return 3;
+    }
+    if (flock(g_lock_fd, LOCK_EX | LOCK_NB) != 0) {
+        fprintf(stderr, "[hook] another executor is running, exiting\n");
+        close(g_lock_fd);
+        return 3;
+    }
 
     // 不要 SA_RESTART：否则 SIGTERM 打断不了 waitpid，退出时会把 vlight-service 留在 syscall-stop
     struct sigaction sa;
@@ -766,14 +785,19 @@ int main(int argc, char **argv) {
                     int hit = 0;
                     if (nr == 29) {
                         note_cmd(cmd);
+                        int em = effective_mode_snapshot();
                         if (cmd == 0xC1387612u || cmd == 0xC020760Cu) {
-                            // 官方下发：记时间，block 模式才拦
-                            g_last_sys_set = now_ms();
-                            if (g_block_set) hit = 1;
+                            // 官方下发：只有“光环开着 + block 调试”才拦；
+                            // 光环关闭（含 stage 关闭）一律放行，官方灯效必须可用。
+                            if (g_block_set && em != 11) {
+                                hit = 1;
+                            } else {
+                                // 只有真正放行的 SET 才记录，供 1.5s 自停保护使用；
+                                // 被 block 拦下的 SET 不该让之后的 STOP 被误拦。
+                                g_last_sys_set = now_ms();
+                            }
                         } else if (cmd == 0x760fu) {
-                            if (g_block_set) {
-                                hit = 1;                       // 全拦模式
-                            } else if (mode_snapshot() != 11) {
+                            if (em != 11) {
                                 hit = 1;                       // 我们的效果在播，保护它
                             } else {
                                 // App 是关闭的，灯归官方：
@@ -784,8 +808,9 @@ int main(int argc, char **argv) {
                         }
                     }
                     if (hit) {
-                        // 外部下发一律掐死：STOP / SET / 效果命令。
-                        // 灯只认执行器直发的 /dev/vlight，系统服务和官方 App 都点不亮它。
+                        // 把这次 ioctl 的 fd 参数改成 0（无效），让它直接失败。
+                        // 灯只认执行器直发的 /dev/vlight；block 只在光环开启时适用，
+                        // 关闭光环后官方 SET/EFF 必须放行。
                         regs.regs[1] = 0;
                         if (regs_write(pid, &regs) != 0) {
                             fprintf(stderr, "[hook] SETREGSET pid=%d failed errno=%d (%s) cmd=0x%x\n",
@@ -826,5 +851,6 @@ int main(int argc, char **argv) {
     g_stop = 1;
     if (have_watcher) pthread_join(tw, NULL);
     if (g_fd >= 0) close(g_fd);
+    if (g_lock_fd >= 0) close(g_lock_fd);
     return 0;
 }

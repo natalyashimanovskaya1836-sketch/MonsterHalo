@@ -37,9 +37,9 @@ import java.util.List;
  * Monster Halo 控制台。
  *
  * 视觉：纯黑底 + 26dp 玻璃卡片，强调色走我们自己的粉→紫→青，
- * 顶部是实时后盖预览（HaloPreview），中间是总开关和效果选择，
+ * 顶部是示意后盖预览（HaloPreview），中间是总开关和效果选择，
  * 下面是多段编排时间轴。所有数值仍旧只写 SharedPreferences，
- * 执行器 halo_hook17 每 150ms 轮询，键名一个没改。
+ * 执行器 halo_hook_pub 每 150ms 轮询，键名一个没改。
  */
 public class MainActivity extends Activity {
 
@@ -65,7 +65,7 @@ public class MainActivity extends Activity {
     private boolean stageLoop = true;
     private boolean stagesOn = true;
     private boolean savePending = false;
-    private final List<Stage> stages = new ArrayList();
+    private final List<Stage> stages = new ArrayList<Stage>();
 
     // ---- 控件 ----
     private HaloPreview preview;
@@ -1113,16 +1113,20 @@ public class MainActivity extends Activity {
         }
     };
 
-    /** 状态点：未连接灰；已接管但最近一次下发失败显示琥珀色。 */
+    /** 状态点：未连接灰；旧执行器/下发失败为琥珀；新执行器接管且成功为绿。 */
     private void updateStatusUi() {
         boolean live = statusLive();
-        boolean applied = live && statusApplyOk();
-        int color = !live ? 0xFF6B6B75 : (applied ? Ui.GREEN : 0xFFFFA000);
+        boolean verified = live && statusHasAttach();
+        boolean applied = verified && statusApplyOk();
+        int color = !live ? 0xFF6B6B75 : (!verified ? 0xFFFFA000 : (applied ? Ui.GREEN : 0xFFFFA000));
         setDotColor(color);
         if (statusText != null) {
             if (!live) {
                 statusText.setText("未连接");
                 statusText.setTextColor(Ui.FAINT);
+            } else if (!verified) {
+                statusText.setText("旧执行器 · 未验证");
+                statusText.setTextColor(0xFFFFA000);
             } else if (applied) {
                 statusText.setText("已连接");
                 statusText.setTextColor(Ui.GREEN);
@@ -1155,7 +1159,7 @@ public class MainActivity extends Activity {
         return System.currentTimeMillis() - f.lastModified();
     }
 
-    /** 状态新鲜 + 执行器确实拿到 ptrace 才叫“已连接”；老执行器没有 attached 字段时退回旧判断。 */
+    /** 状态新鲜 + 执行器确实拿到 ptrace 才叫“已连接”；老执行器没有 attached 字段时只能按新鲜度判断。 */
     private boolean statusLive() {
         if (statusAgeMs() >= 8000) return false;
         File f = statusFile();
@@ -1172,6 +1176,22 @@ public class MainActivity extends Activity {
             int j = i + 11;
             while (j < s.length() && s.charAt(j) == ' ') j++;
             return j < s.length() && s.charAt(j) == '1';
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 状态文件里有没有 attached 字段（区分新/老执行器）。 */
+    private boolean statusHasAttach() {
+        File f = statusFile();
+        if (f == null) return false;
+        try {
+            byte[] b = new byte[512];
+            FileInputStream in = new FileInputStream(f);
+            int n = in.read(b);
+            in.close();
+            if (n <= 0) return false;
+            return new String(b, 0, n).indexOf("\"attached\":") >= 0;
         } catch (Throwable t) {
             return false;
         }
@@ -1302,7 +1322,9 @@ public class MainActivity extends Activity {
 
     private void refreshAll() {
         if (preview != null) preview.setState(cols, bright, mode, periodMs);
-        if (power != null) power.setChecked(mode != 11);
+        if (power != null && power.isChecked() != (mode != 11)) {
+            power.setChecked(mode != 11);
+        }
         if (previewCap != null) previewCap.setText(capText());
         refreshEffects();
         refreshLamps();

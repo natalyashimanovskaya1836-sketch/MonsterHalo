@@ -45,6 +45,10 @@ public class ColorPicker extends Dialog {
         root.addView(preview, plp);
         setPreview(initial);
 
+        float[] initHsv = new float[3];
+        Color.colorToHSV(initial, initHsv);
+        final int[] currentVal = {Math.max(5, Math.min(100, Math.round(initHsv[2] * 100f)))};
+
         wheel = new HueWheel(ctx);
         LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
@@ -52,12 +56,17 @@ public class ColorPicker extends Dialog {
         root.addView(wheel, wlp);
         wheel.setColor(initial);
         wheel.setOnHue(c -> {
-            curColor = c;
-            setPreview(c);
+            // 色轮按满明度算色相/浓淡；这里把滑块的明度还回去，
+            // 否则调过明度后一碰色轮颜色就会“变亮”。
+            float[] hsv = new float[3];
+            Color.colorToHSV(c, hsv);
+            hsv[2] = currentVal[0] / 100f;
+            curColor = Color.HSVToColor(hsv);
+            setPreview(curColor);
         });
 
         TextView valLabel = new TextView(ctx);
-        valLabel.setText("明度 100%");
+        valLabel.setText("明度 " + currentVal[0] + "%");
         valLabel.setTextColor(0xFF8899AA);
         valLabel.setTextSize(12);
         valLabel.setPadding(0, dp * 12, 0, 0);
@@ -65,10 +74,11 @@ public class ColorPicker extends Dialog {
 
         SeekBar valBar = new SeekBar(ctx);
         valBar.setMax(95);
-        valBar.setProgress(95);
+        valBar.setProgress(currentVal[0] - 5);
         valBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
                 int v = p + 5;
+                currentVal[0] = v;
                 valLabel.setText("明度 " + v + "%");
                 float[] hsv = new float[3];
                 Color.colorToHSV(curColor, hsv);

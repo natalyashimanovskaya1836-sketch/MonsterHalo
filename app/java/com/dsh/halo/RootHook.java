@@ -81,7 +81,8 @@ public final class RootHook {
         }
         try {
             File bin = extract(c);
-            String cmd = "mkdir -p /data/adb/monster_halo_pub; "
+            String cmd = "if pidof halo_hook17 >/dev/null 2>&1; then echo OTHER_HOOK; exit 0; fi; "
+                    + "mkdir -p /data/adb/monster_halo_pub; "
                     + "for p in $(pidof halo_hook_pub); do kill $p; done; "
                     + "sleep 2; "
                     + "for p in $(pidof halo_hook_pub); do kill -9 $p; done; "
@@ -93,7 +94,8 @@ public final class RootHook {
                     + "sleep 3; "
                     + "P=$(pidof halo_hook_pub 2>/dev/null | awk '{print $1}'); "
                     + "if [ -z \"$P\" ]; then echo \"DEPLOY_FAIL\"; tail -5 /data/adb/monster_halo_pub/hook17.log 2>/dev/null; "
-                    + "elif grep -q '\"attached\":1' /storage/emulated/0/Android/data/com.dsh.halo.pub/files/halo_status.json 2>/dev/null; then echo \"DEPLOY_OK pid=$P\"; "
+                    + "elif grep -q '\"attached\":1' /storage/emulated/0/Android/data/com.dsh.halo.pub/files/halo_status.json 2>/dev/null "
+                    + "&& grep -q '\"pid\":'$P /storage/emulated/0/Android/data/com.dsh.halo.pub/files/halo_status.json 2>/dev/null; then echo \"DEPLOY_OK pid=$P\"; "
                     + "else echo \"DEPLOY_WARN pid=$P\"; fi";
             Process p = Runtime.getRuntime().exec(new String[]{su, "-c", cmd});
             if (!p.waitFor(60, TimeUnit.SECONDS)) {
@@ -109,6 +111,7 @@ public final class RootHook {
             while ((line = er.readLine()) != null) out.append(line).append('\n');
             er.close();
             String text = out.toString().trim();
+            if (text.contains("OTHER_HOOK")) return "另一个执行器（halo_hook17）正在运行，请先停止它";
             if (text.contains("DEPLOY_OK")) return "已启动（su=" + su + "）";
             if (text.contains("DEPLOY_WARN")) return "执行器已启动，但还没确认接管灯光服务（可能被另一个版本占着）";
             return "启动失败：" + text;
