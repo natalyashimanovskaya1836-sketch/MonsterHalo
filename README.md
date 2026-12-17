@@ -28,6 +28,8 @@ App (无 root)  --写-->  SharedPreferences
 
 > 执行器目前只 ptrace 附加 `vlight-service` 的主线程；本机实测该服务只有一个线程。若以后它改为从其它线程下发停止命令，需要扩展为多线程跟踪。
 
+> 界面上的光环预览是示意动画，不是硬件回读。模式 1–4 实际都是 type 3 渐变（只改周期），模式 5/6 都是 type 5 流光；预览已按这个模板画。
+
 ## 已验证环境（唯一）
 
 | 项 | 值 |
@@ -110,9 +112,16 @@ APK 里的 `app/assets/halo_hook_pub` 不是闭源二进制，它由 `src/halo_h
 
 发布 APK 的签名证书 SHA-256：`8D:BF:D7:28:6E:77:2C:52:1B:3D:BF:39:77:DE:81:90:F1:3A:D8:EF:F7:39:1B:21:0B:13:FB:DB:4D:5A:CB:74`（keystore alias `wheel`）。
 
-`--target-sdk-version 27` 是沿用的旧版行为；新 targetSdk 的存储/权限限制还没有适配，升级前需要重新验证。
+`--target-sdk-version 27` 是历史兼容选择：本项目是旁加载、不做 Play 上架，先把已验证的旧行为留住；升级到更高 targetSdk 需要重新验证存储/权限行为。
 
 ## 更新记录
+
+### v21.10（versionCode 215）— 2026-12-17
+
+- 删除旧的 Binder 死代码和测试 Receiver（HaloController / HaloOfficial / Effect / HaloTestReceiver / PreviewView）；APK 不再带这些旧类。
+- 预览动画改成与硬件模板一致：模式 1–4 用同一种渐变（只改周期），5/6 用同一种流光；README 说明预览不是硬件回读。
+- 文档清理：`build.sh` 改为 `build-pub.sh`，删掉 LIGHTS 权限的旧描述，更新类结构。
+- targetSdk 保持 27，并在 README 写清原因；升级更高 targetSdk 需重新验证。
 
 ### v21.9（versionCode 214）— 2026-12-17
 

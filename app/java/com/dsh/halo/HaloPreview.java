@@ -163,12 +163,6 @@ public class HaloPreview extends View {
 
     // ---------------- 节奏 ----------------
 
-    private static float pulse(float x, float center, float width) {
-        float d = Math.abs(x - center);
-        if (d >= width) return 0f;
-        return (float) Math.cos(d / width * Math.PI * 0.5);
-    }
-
     private float[] amps() {
         double t = (System.nanoTime() - t0) / 1e9;
         float[] a = new float[4];
@@ -180,43 +174,26 @@ public class HaloPreview extends View {
         if (per < 0.35f) per = 0.35f;
         float ph = (float) ((t % per) / per);
 
+        // 只画执行器真正下发的模板：1-4 都是 type 3 渐变（只是周期不同），
+        // 5/6 都是 type 5 流光。这里不是硬件回读，避免演示动画误导。
         switch (mode) {
             case 0:
                 for (int i = 0; i < 4; i++) a[i] = 1f;
                 break;
-            case 1: {
+            case 1:
+            case 2:
+            case 3:
+            case 4: {
                 float v = 0.5f - 0.5f * (float) Math.cos(ph * 2 * Math.PI);
                 for (int i = 0; i < 4; i++) a[i] = 0.16f + 0.84f * v;
                 break;
             }
-            case 2: {
-                float b = Math.max(pulse(ph, 0.06f, 0.13f), 0.55f * pulse(ph, 0.27f, 0.14f));
-                for (int i = 0; i < 4; i++) a[i] = 0.10f + 0.90f * b;
-                break;
-            }
-            case 3: {
-                float v = (float) Math.pow(1 - ph, 2.2);
-                for (int i = 0; i < 4; i++) a[i] = 0.10f + 0.90f * v;
-                break;
-            }
-            case 4: {
-                for (int i = 0; i < 4; i++) a[i] = ph < 0.5f ? 1f : 0.06f;
-                break;
-            }
-            case 5: {
+            case 5:
+            case 6: {
                 for (int i = 0; i < 4; i++) {
                     float x = (ph + i * 0.25f) % 1f;
                     float v = 0.5f + 0.5f * (float) Math.cos((x - 0.5f) * 2 * Math.PI);
                     a[i] = 0.12f + 0.88f * (float) Math.pow(v, 1.4);
-                }
-                break;
-            }
-            case 6: {
-                float posi = ph * 4f;
-                int head = (int) posi % 4;
-                float fade = posi - (float) Math.floor(posi);
-                for (int i = 0; i < 4; i++) {
-                    a[i] = (i == head) ? (1f - 0.45f * fade) : 0.07f;
                 }
                 break;
             }

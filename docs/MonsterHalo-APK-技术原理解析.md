@@ -2,7 +2,7 @@
 
 > 说明：下文里的路径均为**仓库相对路径**（如 `app/`、`src/`、`docs/`）。本文以对外版（包名 `com.dsh.halo.pub`、执行器 `halo_hook_pub`）为例。
 
-> 写于 2026-12-17 · 对应 versionName 21.9 / versionCode 214
+> 写于 2026-12-17 · 对应 versionName 21.10 / versionCode 215
 > 配套执行器：halo_hook_pub（v15 逻辑）
 > 设备：iQOO 13（V2408A）
 
@@ -74,7 +74,7 @@
 ### 3.2 官方接口做不到
 
 - 官方的 `vivo_light_service`（`vivo.app.vivolight.IVivoLightManager`）和 `startLightJson` 只支持**整套效果模板**，颜色是整环同色或官方预设渐变，没有四灯独立通道；
-- Android 标准的 `android.hardware.lights.ILightsManager`：APK 里声明了 `android.permission.LIGHTS`，但后盖光环没有注册进这个框架，拿不到。
+- Android 标准的 `android.hardware.lights.ILightsManager`：早期版本曾声明 `android.permission.LIGHTS` 试过，但后盖光环没有注册进这个框架，拿不到；该权限已从清单删除。
 
 ### 3.3 只有 `/dev/vlight` 能给到四灯
 
@@ -99,7 +99,7 @@
 
 ### 4.1 构建
 
-`build.sh` 七步，全手工，不用 Gradle：
+`build-pub.sh` 七步，全手工，不用 Gradle：
 
 | 步骤 | 做什么 |
 |---|---|
@@ -109,12 +109,14 @@
 | 4 | `d8` 转 dex（**必须 build-tools 35 的 d8**，34 的 d8 编反编译源码会 NPE） |
 | 5 | 把 classes.dex 塞进 apk |
 | 6 | `zipalign` |
-| 7 | `apksigner` 签名（keystore：build/keystore.jks） |
+| 7 | `apksigner` 签名（keystore 由 `KS` 指定，仓库不含） |
 
 关键参数：
 - `--min-sdk-version 26` / `--target-sdk-version 27`
-- `--version-code 214` / `--version-name 21.9`
+- `--version-code 215` / `--version-name 21.10`
 - 签名 v1 + v2
+
+> `HaloPreview` 的动画是示意动画，不是硬件回读：模式 1–4 实际都是 type 3 渐变（只改周期），模式 5/6 都是 type 5 流光。
 
 **安装必须先拷到 `/data/local/tmp`**——从 `/sdcard` 直接 `pm install` 会因为 system_server 对 fuse 没权限而失败：
 
@@ -133,7 +135,8 @@ app/java/com/dsh/halo/
 ├─ ToggleView.java     自绘开关（粉紫渐变胶囊）
 ├─ ColorPicker.java    取色弹窗
 ├─ HueWheel.java       二维色轮（逐像素生成位图）
-└─ ...（Fx / HaloController 等旧类，当前界面没用到）
+├─ ColorMap.java / Fx.java / Haptics.java
+└─ RootHook.java       一键启动 / 停止执行器
 
 app/assets/
 ├─ halo_phone.png      官方后盖图（460×434，透明底）
