@@ -55,11 +55,12 @@ App (无 root)  --写-->  SharedPreferences
 | 路径 | 说明 |
 |---|---|
 | `app/` | 对外版 Android 源码（包名 `com.dsh.halo.pub`） |
-| `app/assets/` | 官方后盖图 + 四段光环遮罩（从官方页面截图抠出） |
+| `app/assets/` | 官方后盖图 + 四段光环遮罩 + 预编译的 `halo_hook_pub`（由 `src/halo_hook_pub.c` 编译） |
 | `src/halo_hook_pub.c` | 对外版执行器源码 |
 | `src/halo_hook17.c` | 自用版执行器源码 |
 | `docs/` | 技术原理解析（312 协议、ptrace、prefs 等） |
-| `build-pub.sh` | 构建脚本（对外版） |
+| `build-pub.sh` | 构建 APK（对外版） |
+| `build-hook.sh` | 从源码编译执行器（需要 aarch64 工具链） |
 
 ## 构建
 
@@ -86,7 +87,25 @@ export KEY_ALIAS=halo
 
 可选环境变量：`BT_DIR`（build-tools 目录）、`ANDROID_JAR`、`D8_JAR`、`KEY_PASS`。
 
+### 构建执行器
+
+APK 里的 `app/assets/halo_hook_pub` 不是闭源二进制，它由 `src/halo_hook_pub.c` 编译得到。需要 aarch64 工具链（或在 x86 上用交叉编译器/NDK）：
+
+```bash
+./build-hook.sh
+# 等价于：gcc -static -O2 -o app/assets/halo_hook_pub src/halo_hook_pub.c -lpthread
+# 交叉编译示例：CC=aarch64-linux-gnu-gcc ./build-hook.sh
+```
+
+`src/halo_hook17.c` 是同源的自用版（只有三处路径常量不同），需要时用同样参数编译。
+
 ## 更新记录
+
+### v21.8（versionCode 213）— 2026-12-17
+
+- 删除无调用方的 `RootHalo` 类和仓库里没有源码的 `app/assets/halo_push` 预编译二进制，APK 不再携带闭源 blob。
+- README 在「安全边界」里补上执行器会给灯上电、会写 `effect = 1` 这一项。
+- 新增 `build-hook.sh` 和构建执行器的说明。
 
 ### v21.7（versionCode 212）— 2026-12-17
 
@@ -139,6 +158,7 @@ export KEY_ALIAS=halo
 - 读 `SharedPreferences`
 - `open("/dev/vlight")` + `ioctl(0xC1387612, 312字节)`
 - `ptrace` 挂 `vlight-service`，拦停它的 ioctl
+- 读 `/sys/class/leds/aw22xxx_led/effect`；读到 `0x00`（没通电）时写一次 `1` 给灯上电
 - 写一个状态文件
 
 **不碰**：分区、`/dev/block`、`0x05/0x0E` 寄存器、`/sys/class/leds/aw22xxx_led/reg`、系统设置、灯的 HAL 服务。
