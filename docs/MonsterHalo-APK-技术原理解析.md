@@ -2,7 +2,7 @@
 
 > 说明：下文里的路径均为**仓库相对路径**（如 `app/`、`src/`、`docs/`）。本文以对外版（包名 `com.dsh.halo.pub`、执行器 `halo_hook_pub`）为例。
 
-> 写于 2026-12-17 · 对应 versionName 21.6 / versionCode 211
+> 写于 2026-12-17 · 对应 versionName 21.7 / versionCode 212
 > 配套执行器：halo_hook_pub（v15 逻辑）
 > 设备：iQOO 13（V2408A）
 
@@ -113,7 +113,7 @@
 
 关键参数：
 - `--min-sdk-version 26` / `--target-sdk-version 27`
-- `--version-code 211` / `--version-name 21.6`
+- `--version-code 212` / `--version-name 21.7`
 - 签名 v1 + v2
 
 **安装必须先拷到 `/data/local/tmp`**——从 `/sdcard` 直接 `pm install` 会因为 system_server 对 fuse 没权限而失败：

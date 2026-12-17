@@ -550,7 +550,6 @@ public class MainActivity extends Activity {
                 for (int i = 0; i < 4; i++) bright[i] = brightAll;
                 if (brightVal != null) brightVal.setText(brightAll + "%");
                 if (preview != null) preview.setState(cols, bright, mode, periodMs);
-                refreshLamps();
                 save();
             }
         });

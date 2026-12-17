@@ -425,7 +425,7 @@ static void parse_stages(const char *s) {
 }
 
 static int load_prefs_once(void) {
-    char buf[16384];
+    char buf[65536];
     int fd = open(PREFS, O_RDONLY);
     if (fd < 0) return -1;
     int n = read(fd, buf, sizeof(buf) - 1);
@@ -615,7 +615,8 @@ int main(int argc, char **argv) {
     sigaddset(&sigs, SIGTERM);
     pthread_sigmask(SIG_BLOCK, &sigs, NULL);
     pthread_t tw;
-    pthread_create(&tw, NULL, watcher, NULL);
+    int have_watcher = (pthread_create(&tw, NULL, watcher, NULL) == 0);
+    if (!have_watcher) fprintf(stderr, "[hook] watcher thread create failed\n");
     pthread_sigmask(SIG_UNBLOCK, &sigs, NULL);
 
     // 启动先按基础效果点一次
@@ -757,6 +758,8 @@ int main(int argc, char **argv) {
         usleep(1000000);
     }
 
+    g_stop = 1;
+    if (have_watcher) pthread_join(tw, NULL);
     if (g_fd >= 0) close(g_fd);
     return 0;
 }

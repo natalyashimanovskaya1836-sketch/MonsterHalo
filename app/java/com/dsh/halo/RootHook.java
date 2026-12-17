@@ -55,6 +55,11 @@ public final class RootHook {
         }
     }
 
+    /** 用单引号包住一段 shell 参数，并把内部的单引号转义掉。 */
+    private static String sq(String s) {
+        return "'" + s.replace("'", "'\\''") + "'";
+    }
+
     /** 把 assets 里的执行器解到 App 私有目录。 */
     private static File extract(Context c) throws Exception {
         File f = new File(c.getFilesDir(), "halo_hook_pub");
@@ -81,12 +86,12 @@ public final class RootHook {
                     + "sleep 2; "
                     + "for p in $(pidof halo_hook_pub); do kill -9 $p; done; "
                     + "sleep 1; "
-                    + "cp '" + bin.getAbsolutePath() + "' /data/adb/monster_halo_pub/halo_hook_pub; "
+                    + "cp " + sq(bin.getAbsolutePath()) + " /data/adb/monster_halo_pub/halo_hook_pub; "
                     + "chmod 755 /data/adb/monster_halo_pub/halo_hook_pub; "
                     + "echo pass-system > /data/adb/monster_halo_pub/filter; "
                     + "cd /data/adb/monster_halo_pub && setsid ./halo_hook_pub >hook17.log 2>&1 </dev/null & "
                     + "sleep 3; "
-                    + "P=$(pidof halo_hook_pub 2>/dev/null); "
+                    + "P=$(pidof halo_hook_pub 2>/dev/null | awk '{print $1}'); "
                     + "if [ -z \"$P\" ]; then echo \"DEPLOY_FAIL\"; tail -5 /data/adb/monster_halo_pub/hook17.log 2>/dev/null; "
                     + "elif grep -q '\"attached\":1' /storage/emulated/0/Android/data/com.dsh.halo.pub/files/halo_status.json 2>/dev/null; then echo \"DEPLOY_OK pid=$P\"; "
                     + "else echo \"DEPLOY_WARN pid=$P\"; fi";
