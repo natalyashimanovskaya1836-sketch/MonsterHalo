@@ -88,7 +88,7 @@ public final class RootHook {
                     + "sleep 1; "
                     + "cp " + sq(bin.getAbsolutePath()) + " /data/adb/monster_halo_pub/halo_hook_pub; "
                     + "chmod 755 /data/adb/monster_halo_pub/halo_hook_pub; "
-                    + "echo pass-system > /data/adb/monster_halo_pub/filter; "
+                    + "if [ ! -f /data/adb/monster_halo_pub/filter ]; then echo pass-system > /data/adb/monster_halo_pub/filter; fi; "
                     + "cd /data/adb/monster_halo_pub && setsid ./halo_hook_pub >hook17.log 2>&1 </dev/null & "
                     + "sleep 3; "
                     + "P=$(pidof halo_hook_pub 2>/dev/null | awk '{print $1}'); "
@@ -114,6 +114,39 @@ public final class RootHook {
             return "启动失败：" + text;
         } catch (Throwable t) {
             return "启动失败：" + t.getMessage();
+        }
+    }
+
+    /** 停止执行器，归还系统控制（不强制 kill -9；停不掉就报告）。 */
+    public static String stop() {
+        String su = findSu();
+        if (su == null) {
+            return "未授权：请打开面具，给本应用 root 权限后再点一次";
+        }
+        try {
+            String cmd = "P=$(pidof halo_hook_pub 2>/dev/null); "
+                    + "if [ -z \"$P\" ]; then echo STOP_OK; else "
+                    + "for p in $P; do kill $p; done; sleep 2; "
+                    + "if [ -n \"$(pidof halo_hook_pub 2>/dev/null)\" ]; then echo STOP_TIMEOUT; else echo STOP_OK; fi; fi";
+            Process p = Runtime.getRuntime().exec(new String[]{su, "-c", cmd});
+            if (!p.waitFor(20, TimeUnit.SECONDS)) {
+                p.destroy();
+                return "停止超时：可能还在等 root 授权";
+            }
+            StringBuilder out = new StringBuilder();
+            BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            String line;
+            while ((line = r.readLine()) != null) out.append(line).append('\n');
+            r.close();
+            BufferedReader er = new BufferedReader(new InputStreamReader(p.getErrorStream()));
+            while ((line = er.readLine()) != null) out.append(line).append('\n');
+            er.close();
+            String text = out.toString().trim();
+            if (text.contains("STOP_OK")) return "已停止执行器，系统控制已归还";
+            if (text.contains("STOP_TIMEOUT")) return "停止超时：执行器还在运行，请再试一次";
+            return "停止失败：" + text;
+        } catch (Throwable t) {
+            return "停止失败：" + t.getMessage();
         }
     }
 

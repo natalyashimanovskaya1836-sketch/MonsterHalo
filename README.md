@@ -26,6 +26,8 @@ App (无 root)  --写-->  SharedPreferences
                      vlight-service（被拦截）
 ```
 
+> 执行器目前只 ptrace 附加 `vlight-service` 的主线程；本机实测该服务只有一个线程。若以后它改为从其它线程下发停止命令，需要扩展为多线程跟踪。
+
 ## 已验证环境（唯一）
 
 | 项 | 值 |
@@ -41,6 +43,12 @@ App (无 root)  --写-->  SharedPreferences
 - **iQOO 13 的 Android 15**（`PD2408_A_15.0.26.0.W10.V000L1`）：它的灯驱动走 `aw2027` 分支，不认 `0xC1387612`，`ioctl` 返回 `EPERM`，**实测不可用**。
 - 任何其它机型 / 系统版本：**未测试**。
 
+## 启动前检查
+
+- **机型不是 iQOO 13（V2408A）**：App 直接拒绝启动；执行器 C 侧也会读取 `ro.product.model`，不匹配就退出。
+- **Android 17**：允许（具体系统号不同也允许尝试）。
+- **其它 Android 版本（Android 15/16 等）**：弹提示“可能不会成功”，确认后仍可继续尝试。
+
 ## 用法
 
 1. 装 `HaloControlPub.apk`（仓库内已附）
@@ -49,6 +57,7 @@ App (无 root)  --写-->  SharedPreferences
 
 > 临时 root 重启会丢。重启后要重新授权 + 再点一次一键启动。
 > 只有更换执行器版本或一键启动失败时，才需要点顶部「重装 / 重启执行器」。
+> 一键启动不会覆盖已经存在的 `/data/adb/monster_halo_pub/filter`；只有文件不存在时才写默认值 `pass-system`。
 
 ## 目录
 
@@ -99,7 +108,20 @@ APK 里的 `app/assets/halo_hook_pub` 不是闭源二进制，它由 `src/halo_h
 
 `src/halo_hook17.c` 是同源的自用版（只有三处路径常量不同），需要时用同样参数编译。
 
+发布 APK 的签名证书 SHA-256：`8D:BF:D7:28:6E:77:2C:52:1B:3D:BF:39:77:DE:81:90:F1:3A:D8:EF:F7:39:1B:21:0B:13:FB:DB:4D:5A:CB:74`（keystore alias `wheel`）。
+
+`--target-sdk-version 27` 是沿用的旧版行为；新 targetSdk 的存储/权限限制还没有适配，升级前需要重新验证。
+
 ## 更新记录
+
+### v21.9（versionCode 214）— 2026-12-17
+
+- 启动前检查：非 iQOO 13（V2408A）直接拒绝；Android 17 放行（系统号不同也放行）；其它 Android 版本弹提示，确认后可继续。
+- 执行器 C 侧也读取 `ro.product.model` 做机型检查；状态文件补上 `apply_ok` / `errno` / `pid` / `fw` / `last_ok`。
+- App 在“接管了但下发失败”时显示「已连接 · 未生效」，不再只显示绿色已连接。
+- 一键启动不再覆盖已有的 `filter` 文件。
+- 高级参数里新增「停止执行器（归还系统控制）」；README 补卸载前清理步骤。
+- 移除未使用的 CAMERA、LIGHTS 权限；README 补充 ptrace 只跟踪主线程的限制与签名证书指纹。
 
 ### v21.8（versionCode 213）— 2026-12-17
 
@@ -156,12 +178,25 @@ APK 里的 `app/assets/halo_hook_pub` 不是闭源二进制，它由 `src/halo_h
 
 执行器**只**做这些：
 - 读 `SharedPreferences`
+- 启动时用 `getprop` 读取 `ro.product.model` / `ro.build.display.id`（机型检查与状态诊断）
 - `open("/dev/vlight")` + `ioctl(0xC1387612, 312字节)`
 - `ptrace` 挂 `vlight-service`，拦停它的 ioctl
 - 读 `/sys/class/leds/aw22xxx_led/effect`；读到 `0x00`（没通电）时写一次 `1` 给灯上电
 - 写一个状态文件
 
 **不碰**：分区、`/dev/block`、`0x05/0x0E` 寄存器、`/sys/class/leds/aw22xxx_led/reg`、系统设置、灯的 HAL 服务。
+
+## 卸载前
+
+执行器是 root 放在 `/data/adb/monster_halo_pub` 的独立进程，卸载 App 不会自动清理它。
+
+先在 App 的「高级参数」里点「停止执行器（归还系统控制）」（或先把光环关掉），再卸载；如果要把部署文件也清掉，在 root shell 中执行：
+
+```bash
+for p in $(pidof halo_hook_pub); do kill $p; done
+rm -f /data/adb/monster_halo_pub/halo_hook_pub /data/adb/monster_halo_pub/filter /data/adb/monster_halo_pub/hook17.log
+rmdir /data/adb/monster_halo_pub 2>/dev/null
+```
 
 ## 免责
 

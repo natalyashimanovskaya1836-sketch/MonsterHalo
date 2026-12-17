@@ -34,6 +34,10 @@
 
 static volatile sig_atomic_t g_stop = 0;
 static volatile int g_attached = 0;   // 是否真的接管了 vlight-service（写进状态文件）
+static int g_apply_ok = 1;            // 最近一次效果下发是否成功
+static int g_apply_errno = 0;
+static long long g_last_ok_ts = 0;
+static char g_fw[64] = "";            // ro.build.display.id，写进状态文件方便诊断
 static void on_sig(int s) { (void)s; g_stop = 1; }
 
 #define CMD_SET  0xc1387612UL
@@ -118,11 +122,13 @@ static int enc(int ms, int q8) {
 static int send_packet(int type, uint32_t c[4], int q8, const int t[4], int tt, int repeat) {
     if (g_fd < 0) g_fd = open("/dev/vlight", O_RDWR);
     if (g_fd < 0) {
+        int e = errno;
         static int elog_open = 0;
         if (elog_open < 8) {
             elog_open++;
-            fprintf(stderr, "[apply] open /dev/vlight failed errno=%d (%s)\n", errno, strerror(errno));
+            fprintf(stderr, "[apply] open /dev/vlight failed errno=%d (%s)\n", e, strerror(e));
         }
+        g_apply_errno = e;
         return -1;
     }
     memset(P, 0, sizeof(P));
@@ -142,11 +148,13 @@ static int send_packet(int type, uint32_t c[4], int q8, const int t[4], int tt, 
     *(uint32_t *)(P + 292) = (uint32_t)repeat;
     int r = ioctl(g_fd, CMD_SET, P);
     if (r != 0) {
+        int e = errno;
         static int elog = 0;
         if (elog < 8) {
             elog++;
-            fprintf(stderr, "[apply] SET ioctl r=%d errno=%d (%s)\n", r, errno, strerror(errno));
+            fprintf(stderr, "[apply] SET ioctl r=%d errno=%d (%s)\n", r, e, strerror(e));
         }
+        g_apply_errno = e;
         return -1;
     }
     return 0;
@@ -223,10 +231,12 @@ static void write_status(void) {
     snprintf(tmp, sizeof(tmp), "%s", path);
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return;
-    char buf[256];
+    char buf[512];
     int n = snprintf(buf, sizeof(buf),
-                     "{\"scene\":\"%s\",\"mode\":%d,\"stages\":%d,\"attached\":%d,\"ts\":%lld}\n",
-                     sc, mode_code, nstages, g_attached ? 1 : 0, now_ms());
+                     "{\"scene\":\"%s\",\"mode\":%d,\"stages\":%d,\"attached\":%d,\"apply_ok\":%d,\"errno\":%d,\"pid\":%d,\"fw\":\"%s\",\"last_ok\":%lld,\"ts\":%lld}\n",
+                     sc, mode_code, nstages, g_attached ? 1 : 0,
+                     g_apply_ok ? 1 : 0, g_apply_errno, (int)getpid(), g_fw,
+                     g_last_ok_ts, now_ms());
     if (write(fd, buf, n) != n) { close(fd); unlink(tmp); return; }
     close(fd);
     rename(tmp, ST_PATH);
@@ -332,11 +342,20 @@ static void apply_effective(const char *why) {
             last_power_log = t;
             fprintf(stderr, "[apply] power not ready why=%s (will retry)\n", why);
         }
+        g_apply_ok = 0;
+        g_apply_errno = EIO;
         pthread_mutex_unlock(&g_lock);
         return;
     }
 
     int ok = (apply_light(mode, base, period) == 0);
+    if (ok) {
+        g_apply_ok = 1;
+        g_apply_errno = 0;
+        g_last_ok_ts = (long long)time(NULL);
+    } else {
+        g_apply_ok = 0;
+    }
     if (ok) {
         // 只有真正下发成功才提交指纹；失败时不提交，watcher 每 2 秒重试
         snprintf(g_eff_fp, sizeof(g_eff_fp), "%s", fp);
@@ -587,7 +606,53 @@ static int regs_write(pid_t pid, struct user_pt_regs *r) {
 }
 
 
+
+// 读取 Android 属性。失败返回 -1（调用方自行决定是否继续）。
+static int getprop_value(const char *name, char *out, int n) {
+    int fds[2];
+    if (pipe(fds) != 0) return -1;
+    pid_t p = fork();
+    if (p < 0) { close(fds[0]); close(fds[1]); return -1; }
+    if (p == 0) {
+        close(fds[0]);
+        if (dup2(fds[1], STDOUT_FILENO) < 0) _exit(127);
+        close(fds[1]);
+        execl("/system/bin/getprop", "getprop", name, (char *)NULL);
+        _exit(127);
+    }
+    close(fds[1]);
+    int total = 0, r;
+    while (total < n - 1 && (r = read(fds[0], out + total, (size_t)(n - 1 - total))) > 0)
+        total += r;
+    close(fds[0]);
+    waitpid(p, NULL, 0);
+    if (total <= 0) { out[0] = 0; return -1; }
+    out[total] = 0;
+    while (total > 0 && (out[total - 1] == '\n' || out[total - 1] == '\r' || out[total - 1] == ' '))
+        out[--total] = 0;
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc >= 2 && strcmp(argv[1], "--check-device") == 0) {
+        char m[64] = "";
+        int r = getprop_value("ro.product.model", m, sizeof(m));
+        printf("model=%s rc=%d\n", m, r);
+        return (r == 0 && strcasestr(m, "V2408A") != NULL) ? 0 : 1;
+    }
+
+    char model[64] = "";
+    if (getprop_value("ro.product.model", model, sizeof(model)) == 0) {
+        if (strcasestr(model, "V2408A") == NULL) {
+            fprintf(stderr, "[hook] 不支持的机型 %s（只支持 iQOO 13 / V2408A），退出\n", model);
+            return 2;
+        }
+    } else {
+        fprintf(stderr, "[hook] 读不到 ro.product.model，继续（App 侧已检查机型）\n");
+    }
+    if (getprop_value("ro.build.display.id", g_fw, sizeof(g_fw)) != 0)
+        g_fw[0] = 0;
+
     // 不要 SA_RESTART：否则 SIGTERM 打断不了 waitpid，退出时会把 vlight-service 留在 syscall-stop
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));

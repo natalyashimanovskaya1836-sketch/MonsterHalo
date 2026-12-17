@@ -14,6 +14,7 @@ import android.content.DialogInterface;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -196,8 +197,38 @@ public class MainActivity extends Activity {
         return row;
     }
 
-    /** 用 root 把内置的执行器部署到 /data/adb/monster_halo_pub 并启动。 */
+    /** 一键启动前检查机型和系统版本；不支持的机型直接拒绝，旧/新系统弹窗确认后仍可尝试。 */
     private void startHook() {
+        if (starting) return;
+        String model = Build.MODEL == null ? "" : Build.MODEL;
+        if (!model.toUpperCase().contains("V2408A")) {
+            new AlertDialog.Builder(this)
+                    .setTitle("不支持的机型")
+                    .setMessage("只支持 iQOO 13（V2408A）。\n当前机型：" + model + "\n已取消启动。")
+                    .setPositiveButton("知道了", null)
+                    .show();
+            return;
+        }
+        String release = Build.VERSION.RELEASE == null ? "?" : Build.VERSION.RELEASE;
+        if (!release.startsWith("17")) {
+            new AlertDialog.Builder(this)
+                    .setTitle("系统版本不匹配")
+                    .setMessage("当前是 Android " + release + "。\n只实测过 Android 17 / PD2408D_A_17.2.13.3.W10，继续可能不会成功。\n仍要尝试吗？")
+                    .setPositiveButton("继续", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface d, int w) {
+                            reallyStartHook();
+                        }
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
+        reallyStartHook();
+    }
+
+    /** 机型/版本检查通过后，真正用 root 部署并启动执行器。 */
+    private void reallyStartHook() {
         if (starting) return;
         starting = true;
         connectBtn.setText("启动中…");
@@ -216,16 +247,34 @@ public class MainActivity extends Activity {
                             @Override
                             public void run() {
                                 if (isFinishing() || isDestroyed()) return;
-                                if (statusLive() && connectRow != null) {
-                                    connectRow.setVisibility(View.GONE);
-                                    setDotColor(Ui.GREEN);
-                                    if (statusText != null) {
-                                        statusText.setText("已连接");
-                                        statusText.setTextColor(Ui.GREEN);
-                                    }
-                                }
+                                updateStatusUi();
                             }
                         }, 1500);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void stopHook() {
+        if (starting) return;
+        starting = true;
+        Toast.makeText(this, "正在停止执行器…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String r = RootHook.stop();
+                uiThread.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        starting = false;
+                        Toast.makeText(MainActivity.this, r, Toast.LENGTH_SHORT).show();
+                        if (r.startsWith("已停止")) {
+                            File f = statusFile();
+                            if (f != null) f.delete();
+                            updateStatusUi();
+                        }
                     }
                 });
             }
@@ -680,6 +729,27 @@ public class MainActivity extends Activity {
             }
         });
         card.addView(s2, ui.lp(-1, -2, 8, 0));
+
+        TextView stopBtn = ui.chip("停止执行器（归还系统控制）", false);
+        stopBtn.setTextSize(12.5f);
+        stopBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("停止执行器")
+                        .setMessage("停止后系统灯光服务接管；灯可能停在当前状态，建议先关闭光环。\n再次使用请点「一键启动」。\n继续？")
+                        .setPositiveButton("停止", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface d, int w) {
+                                stopHook();
+                            }
+                        })
+                        .setNegativeButton("取消", null)
+                        .show();
+            }
+        });
+        attachTap(stopBtn, Haptics.MEDIUM);
+        advPanel.addView(stopBtn, ui.lp(-1, ui.dp(42), 0, 0));
     }
 
     // ---------------- 效果网格 ----------------
@@ -1038,18 +1108,33 @@ public class MainActivity extends Activity {
     private final Runnable statusTick = new Runnable() {
         @Override
         public void run() {
-            boolean live = statusLive();
-            setDotColor(live ? Ui.GREEN : 0xFF6B6B75);
-            if (statusText != null) {
-                statusText.setText(live ? "已连接" : "未连接");
-                statusText.setTextColor(live ? Ui.GREEN : Ui.FAINT);
-            }
-            if (connectRow != null) {
-                connectRow.setVisibility(live ? View.GONE : View.VISIBLE);
-            }
+            updateStatusUi();
             uiThread.postDelayed(this, 2000L);
         }
     };
+
+    /** 状态点：未连接灰；已接管但最近一次下发失败显示琥珀色。 */
+    private void updateStatusUi() {
+        boolean live = statusLive();
+        boolean applied = live && statusApplyOk();
+        int color = !live ? 0xFF6B6B75 : (applied ? Ui.GREEN : 0xFFFFA000);
+        setDotColor(color);
+        if (statusText != null) {
+            if (!live) {
+                statusText.setText("未连接");
+                statusText.setTextColor(Ui.FAINT);
+            } else if (applied) {
+                statusText.setText("已连接");
+                statusText.setTextColor(Ui.GREEN);
+            } else {
+                statusText.setText("已连接 · 未生效");
+                statusText.setTextColor(0xFFFFA000);
+            }
+        }
+        if (connectRow != null) {
+            connectRow.setVisibility(live ? View.GONE : View.VISIBLE);
+        }
+    }
 
     private void setDotColor(int c) {
         if (statusDot == null) return;
@@ -1089,6 +1174,27 @@ public class MainActivity extends Activity {
             return j < s.length() && s.charAt(j) == '1';
         } catch (Throwable t) {
             return false;
+        }
+    }
+
+    /** 最近一次效果下发是否成功；老执行器没有 apply_ok 字段时按成功处理。 */
+    private boolean statusApplyOk() {
+        File f = statusFile();
+        if (f == null) return true;
+        try {
+            byte[] b = new byte[512];
+            FileInputStream in = new FileInputStream(f);
+            int n = in.read(b);
+            in.close();
+            if (n <= 0) return true;
+            String s = new String(b, 0, n);
+            int i = s.indexOf("\"apply_ok\":");
+            if (i < 0) return true;
+            int j = i + 11;
+            while (j < s.length() && s.charAt(j) == ' ') j++;
+            return j < s.length() && s.charAt(j) == '1';
+        } catch (Throwable t) {
+            return true;
         }
     }
 

@@ -2,7 +2,7 @@
 
 > 说明：下文里的路径均为**仓库相对路径**（如 `app/`、`src/`、`docs/`）。本文以对外版（包名 `com.dsh.halo.pub`、执行器 `halo_hook_pub`）为例。
 
-> 写于 2026-12-17 · 对应 versionName 21.8 / versionCode 213
+> 写于 2026-12-17 · 对应 versionName 21.9 / versionCode 214
 > 配套执行器：halo_hook_pub（v15 逻辑）
 > 设备：iQOO 13（V2408A）
 
@@ -113,7 +113,7 @@
 
 关键参数：
 - `--min-sdk-version 26` / `--target-sdk-version 27`
-- `--version-code 213` / `--version-name 21.8`
+- `--version-code 214` / `--version-name 21.9`
 - 签名 v1 + v2
 
 **安装必须先拷到 `/data/local/tmp`**——从 `/sdcard` 直接 `pm install` 会因为 system_server 对 fuse 没权限而失败：
@@ -263,16 +263,16 @@ EFF_DESC = {"恒亮","明暗","双跳","闪光","频闪","相位","绕圈","全�
 
 App 每 2 秒读 `getExternalFilesDir()/halo_status.json`：
 
-- 文件 **mtime < 8 秒** 且内容里 `"attached":1` → 绿点「已连接」
-- 老执行器（没有 `attached` 字段）时退回只看 mtime
+- 文件 **mtime < 8 秒** 且 `"attached":1`：`"apply_ok":1` → 绿点「已连接」；`"apply_ok":0` → 琥珀点「已连接 · 未生效」
+- 老执行器（没有 `attached` / `apply_ok` 字段）时退回只看 mtime
 - 否则 → 灰点「未连接」
 
-执行器每 2 秒写这个文件；`attached` 表示它是否真的 ptrace 接管了 `vlight-service`。
+执行器每 2 秒写这个文件；`attached` 表示是否真的 ptrace 接管了 `vlight-service`，`apply_ok` 表示最近一次下发是否成功，`errno` / `pid` / `fw` / `last_ok` 用于诊断。
 
 状态文件内容：
 
 ```json
-{"scene":"idle","mode":6,"stages":0,"attached":1,"ts":181533231}
+{"scene":"idle","mode":6,"stages":0,"attached":1,"apply_ok":1,"errno":0,"pid":12345,"fw":"PD2408D_A_17.2.13.3.W10","last_ok":181533200,"ts":181533231}
 ```
 
 ---
@@ -392,7 +392,7 @@ cd /data/adb/monster_halo_pub && setsid ./halo_hook_pub >hook17.log 2>&1 </dev/n
 每 2 秒写 `/storage/emulated/0/Android/data/com.dsh.halo.pub/files/halo_status.json`：
 
 ```json
-{"scene":"idle","mode":6,"stages":0,"attached":1,"ts":181533231}
+{"scene":"idle","mode":6,"stages":0,"attached":1,"apply_ok":1,"errno":0,"pid":12345,"fw":"PD2408D_A_17.2.13.3.W10","last_ok":181533200,"ts":181533231}
 ```
 
 先写 `.tmp` 再 `rename`，避免 App 读到半个文件。

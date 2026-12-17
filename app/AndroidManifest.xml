@@ -2,11 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.dsh.halo.pub">
 
-    <!-- Android 标准灯光框架：若 vivo 把光环注册进去，就能直接给任意 RGB -->
-    <uses-permission android:name="android.permission.LIGHTS" />
     <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- vivo 把光环在相机 HAL 里暴露成「柔光灯」厂商 key，需要相机权限才能开会话 -->
-    <uses-permission android:name="android.permission.CAMERA" />
 
     <application
         android:label="@string/app_name"
