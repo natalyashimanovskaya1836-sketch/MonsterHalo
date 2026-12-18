@@ -20,6 +20,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -57,6 +58,8 @@ public class MainActivity extends Activity {
     private static final int[] WORK_TIMING_DEFAULT = {250, 500, 750, 1000};
     private final int[][][] workTiming = new int[11][4][5];
     private final boolean[] workTimingOn = new boolean[11];
+    // 效果区模块顺序：p<mode> 是原有预设，w<type> 是自定义 Type 模块。
+    private final List<String> moduleOrder = new ArrayList<String>();
 
     private Ui ui;
     private SharedPreferences sp;
@@ -518,6 +521,10 @@ public class MainActivity extends Activity {
         attachTap(plus, Haptics.MEDIUM);
         card.addView(plus, ui.lp(-1, ui.dp(46), 8, 0));
 
+        TextView moduleHint = ui.text("长按模块可移动 / 删除", 10f, Ui.FAINT);
+        moduleHint.setGravity(Gravity.CENTER);
+        card.addView(moduleHint, ui.lp(-1, -2, 6, 0));
+
         card.addView(ui.divider());
 
         LinearLayout sHead = new LinearLayout(this);
@@ -597,7 +604,7 @@ public class MainActivity extends Activity {
         return card;
     }
 
-    /** 点“+”进入开发界面：官方 0–10 全部 type，默认名 Type N，可逐个改名。 */
+    /** 点“+”进入开发界面：先选官方 Type，再进入统一的模块编辑/保存。 */
     private void showTypeDev() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -605,15 +612,14 @@ public class MainActivity extends Activity {
 
         TextView notice = ui.text(
                 "这是从官方接口里扒出来的所有 type。开发者没有逐一试过，可以自行探索。\n"
-                        + "点一下即可切换；右侧可以改名、调时序。保存时序后会自动生成同名模块并切过去。",
+                        + "由于驱动问题，不同的 type 接口可能表现出一样的效果。\n"
+                        + "点一个 Type 设置名称和时序，最后点保存生成模块。",
                 11.5f, Ui.SUB);
         notice.setLineSpacing(0, 1.1f);
         notice.setBackground(ui.round(0xFF1B1B21, 14));
         notice.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
         box.addView(notice);
 
-        final LinearLayout[] rows = new LinearLayout[11];
-        final TextView[] nameViews = new TextView[11];
         for (int t = 0; t <= 10; t++) {
             final int type = t;
             LinearLayout row = new LinearLayout(this);
@@ -627,43 +633,19 @@ public class MainActivity extends Activity {
             num.setGravity(Gravity.CENTER);
             row.addView(num, new LinearLayout.LayoutParams(ui.dp(28), -2));
 
-            LinearLayout nameBox = new LinearLayout(this);
-            nameBox.setOrientation(LinearLayout.VERTICAL);
             TextView name = ui.text(workModeName(type), 13.5f, Ui.TEXT);
             name.setTypeface(Ui.MEDIUM);
-            nameBox.addView(name);
-            row.addView(nameBox, new LinearLayout.LayoutParams(0, -2, 1f));
-            nameViews[type] = name;
-            rows[type] = row;
+            row.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));
 
-            TextView timing = ui.text("时序", 11.5f, Ui.SUB);
-            timing.setPadding(ui.dp(8), ui.dp(8), ui.dp(6), ui.dp(7));
-            timing.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    editWorkTiming(type);
-                }
-            });
-            row.addView(timing);
-
-            TextView rename = ui.text("改名", 11.5f, Ui.SUB);
-            rename.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(7));
-            rename.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    renameWorkMode(type, nameViews[type]);
-                }
-            });
-            row.addView(rename);
+            TextView action = ui.text(workTimingOn[type] ? "编辑" : "设置", 11.5f, Ui.SUB);
+            action.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(7));
+            row.addView(action);
 
             attachTap(row, Haptics.LIGHT);
             row.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    applyWorkMode(type);
-                    for (int i = 0; i <= 10; i++) {
-                        rows[i].setBackground(cellBg(workModeOn && workMode == i));
-                    }
+                    editWorkModule(type);
                 }
             });
 
@@ -674,12 +656,27 @@ public class MainActivity extends Activity {
 
         ScrollView sv = new ScrollView(this);
         sv.addView(box, new ViewGroup.LayoutParams(-1, -2));
-        typeDevDialog = new AlertDialog.Builder(this)
+        final AlertDialog dev = new AlertDialog.Builder(this)
                 .setTitle("开发 · 官方 Type")
                 .setView(sv)
                 .setNegativeButton("关闭", null)
+                .setNeutralButton("恢复默认模块", null)
                 .create();
-        typeDevDialog.show();
+        typeDevDialog = dev;
+        dev.show();
+        dev.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface dialog) {
+                if (typeDevDialog == dev) typeDevDialog = null;
+            }
+        });
+        dev.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        confirmRestoreModules();
+                    }
+                });
     }
 
     /** 选中一个官方 type，交给执行器原样下发。 */
@@ -771,8 +768,8 @@ public class MainActivity extends Activity {
         return String.format("%.2f 秒", ms / 1000f);
     }
 
-    /** 每个官方 type 一份四灯节奏；滑块保存后自动成为效果区模块并切过去。 */
-    private void editWorkTiming(final int type) {
+    /** 统一的模块编辑：名称、四灯滑块都可以不改，最后点一次保存才生成/更新模块。 */
+    private void editWorkModule(final int type) {
         final AlertDialog dev = typeDevDialog;
         final boolean hadModule = workTimingOn[type];
 
@@ -783,13 +780,27 @@ public class MainActivity extends Activity {
         TextView help = ui.text(
                 "时序就是每颗灯亮灭变化的快慢：滑块往左更快，往右更慢。"
                         + "四灯不同会前后错开，看起来像流动/拖尾；相同会一起变。\n"
-                        + "保存后自动生成同名模块并切过去，实际观感还跟 Type 有关。",
+                        + "实际观感还跟 Type 有关；名称留空就继续用 Type N。",
                 11.5f, Ui.SUB);
         help.setLineSpacing(0, 1.1f);
         help.setBackground(ui.round(0xFF1B1B21, 14));
         help.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
         box.addView(help);
 
+        box.addView(ui.text("模块名称", 11.5f, Ui.SUB), ui.lp(-1, -2, 12, 0));
+        final EditText nameInput = new EditText(this);
+        nameInput.setSingleLine(true);
+        nameInput.setText(workModeName(type));
+        nameInput.setSelectAllOnFocus(true);
+        nameInput.setHint("Type " + type);
+        nameInput.setHintTextColor(Ui.FAINT);
+        nameInput.setTextSize(14f);
+        nameInput.setTextColor(Ui.TEXT);
+        nameInput.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
+        nameInput.setBackground(ui.round(0xFF17171C, 10));
+        box.addView(nameInput, ui.lp(-1, -2, 4, 0));
+
+        box.addView(ui.text("四灯时序", 11.5f, Ui.SUB), ui.lp(-1, -2, 12, 0));
         final int[] values = new int[4];
         for (int lamp = 0; lamp < 4; lamp++) {
             final int li = lamp;
@@ -804,7 +815,7 @@ public class MainActivity extends Activity {
             titleRow.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
             final TextView value = ui.text(timingSeconds(initial), 12.5f, Ui.PINK);
             titleRow.addView(value);
-            box.addView(titleRow, ui.lp(-1, -2, 14, 0));
+            box.addView(titleRow, ui.lp(-1, -2, 8, 0));
 
             SeekBar slider = ui.slider(199, timingMsToProgress(initial));
             slider.setOnSeekBarChangeListener(new SimpleSeek() {
@@ -822,21 +833,25 @@ public class MainActivity extends Activity {
         ScrollView sv = new ScrollView(this);
         sv.addView(box, new ViewGroup.LayoutParams(-1, -2));
         AlertDialog.Builder b = new AlertDialog.Builder(this)
-                .setTitle("时序 · Type " + type)
+                .setTitle("Type " + type + " 模块")
                 .setView(sv)
-                .setPositiveButton("保存并应用", null)
+                .setPositiveButton("保存", null)
                 .setNegativeButton("取消", null);
         if (hadModule) b.setNeutralButton("移除模块", null);
         final AlertDialog d = b.create();
         d.show();
+        // 名称框默认聚焦但不弹键盘，先让用户看到四灯滑块。
+        d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
 
         if (hadModule) {
             d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(
                     new View.OnClickListener() {
                         @Override
                         public void onClick(View v) {
+                            boolean active = isModuleActive("w" + type);
                             workTimingOn[type] = false;
-                            if (workModeOn && workMode == type) workModeOn = false;
+                            moduleOrder.remove("w" + type);
+                            if (active) selectFallbackModule();
                             save();
                             refreshAll();
                             Toast.makeText(MainActivity.this, "已移除模块", Toast.LENGTH_SHORT).show();
@@ -849,17 +864,27 @@ public class MainActivity extends Activity {
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
+                        String n = nameInput.getText().toString().trim();
+                        if (n.length() == 0) n = "Type " + type;
+                        if (n.length() > 20) {
+                            Toast.makeText(MainActivity.this, "名称最多 20 个字",
+                                    Toast.LENGTH_SHORT).show();
+                            return;
+                        }
                         for (int lamp = 0; lamp < 4; lamp++) {
                             for (int j = 0; j < 4; j++) {
                                 workTiming[type][lamp][j] = values[lamp];
                             }
                             workTiming[type][lamp][4] = 0;
                         }
+                        workModeNames[type] = n;
                         workTimingOn[type] = true;
+                        if (!moduleOrder.contains("w" + type)) {
+                            moduleOrder.add("w" + type);
+                        }
                         applyWorkMode(type);
                         Toast.makeText(MainActivity.this,
-                                (hadModule ? "已更新并应用模块：" : "已添加并应用模块：")
-                                        + workModeName(type),
+                                (hadModule ? "已更新并应用模块：" : "已添加并应用模块：") + n,
                                 Toast.LENGTH_SHORT).show();
                         d.dismiss();
                         closeTypeDev(dev);
@@ -871,49 +896,6 @@ public class MainActivity extends Activity {
         if (dev == null) return;
         dev.dismiss();
         if (typeDevDialog == dev) typeDevDialog = null;
-    }
-
-    private void renameWorkMode(final int type, final TextView label) {
-        final EditText input = new EditText(this);
-        input.setSingleLine(true);
-        input.setText(workModeName(type));
-        input.setSelectAllOnFocus(true);
-        input.setHint("Type " + type);
-        input.setHintTextColor(Ui.FAINT);
-        input.setTextSize(14f);
-        input.setTextColor(Ui.TEXT);
-        input.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
-        input.setBackground(ui.round(0xFF17171C, 12));
-
-        LinearLayout box = new LinearLayout(this);
-        box.setPadding(ui.dp(18), ui.dp(10), ui.dp(18), 0);
-        box.addView(input);
-
-        final AlertDialog d = new AlertDialog.Builder(this)
-                .setTitle("改名称 · Type " + type)
-                .setView(box)
-                .setPositiveButton("保存", null)
-                .setNegativeButton("取消", null)
-                .create();
-        d.show();
-        d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        String n = input.getText().toString().trim();
-                        if (n.length() == 0) n = "Type " + type;
-                        if (n.length() > 20) {
-                            Toast.makeText(MainActivity.this, "名称最多 20 个字",
-                                    Toast.LENGTH_SHORT).show();
-                            return;
-                        }
-                        workModeNames[type] = n;
-                        label.setText(n);
-                        save();
-                        refreshAll();
-                        d.dismiss();
-                    }
-                });
     }
 
     private View stageCard() {
@@ -1066,6 +1048,194 @@ public class MainActivity extends Activity {
         advPanel.addView(stopBtn, ui.lp(-1, ui.dp(42), 0, 0));
     }
 
+    // ---------------- 模块顺序与管理 ----------------
+
+    private int presetModeOf(String token) {
+        if (token == null || token.length() < 2 || token.charAt(0) != 'p') return -1;
+        try {
+            int m = Integer.parseInt(token.substring(1));
+            for (int v : EFF_MODE) if (v == m) return m;
+        } catch (Exception ignored) {
+        }
+        return -1;
+    }
+
+    private int customTypeOf(String token) {
+        if (token == null || token.length() < 2 || token.charAt(0) != 'w') return -1;
+        try {
+            int t = Integer.parseInt(token.substring(1));
+            if (t >= 0 && t <= 10) return t;
+        } catch (Exception ignored) {
+        }
+        return -1;
+    }
+
+    private boolean isValidModuleToken(String token) {
+        return presetModeOf(token) >= 0 || customTypeOf(token) >= 0;
+    }
+
+    private String moduleName(String token) {
+        int m = presetModeOf(token);
+        if (m >= 0) return EFF_NAME[idxOf(m)];
+        int t = customTypeOf(token);
+        if (t >= 0) return workModeName(t);
+        return "";
+    }
+
+    private void loadModuleOrder() {
+        moduleOrder.clear();
+        if (sp.contains("module_order")) {
+            String order = sp.getString("module_order", "");
+            if (order != null && order.length() > 0) {
+                for (String token : order.split(",")) {
+                    token = token.trim();
+                    if (!isValidModuleToken(token) || moduleOrder.contains(token)) continue;
+                    moduleOrder.add(token);
+                }
+            }
+        } else {
+            for (int m : EFF_MODE) moduleOrder.add("p" + m);
+        }
+        for (int i = moduleOrder.size() - 1; i >= 0; i--) {
+            int t = customTypeOf(moduleOrder.get(i));
+            if (t >= 0 && !workTimingOn[t]) moduleOrder.remove(i);
+        }
+        for (int t = 0; t <= 10; t++) {
+            if (workTimingOn[t] && !moduleOrder.contains("w" + t)) moduleOrder.add("w" + t);
+        }
+    }
+
+    private void restoreDefaultModules() {
+        moduleOrder.clear();
+        for (int m : EFF_MODE) moduleOrder.add("p" + m);
+        for (int t = 0; t <= 10; t++) {
+            if (workTimingOn[t]) moduleOrder.add("w" + t);
+        }
+        save();
+        refreshAll();
+    }
+
+    private void confirmRestoreModules() {
+        new AlertDialog.Builder(this)
+                .setTitle("恢复默认模块")
+                .setMessage("恢复 8 个预设模块并重置模块顺序？自定义模块会保留。")
+                .setPositiveButton("恢复", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        restoreDefaultModules();
+                        Toast.makeText(MainActivity.this, "已恢复默认模块", Toast.LENGTH_SHORT).show();
+                        if (typeDevDialog != null) {
+                            typeDevDialog.dismiss();
+                            typeDevDialog = null;
+                        }
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private boolean isModuleActive(String token) {
+        int t = customTypeOf(token);
+        if (t >= 0) return workModeOn && workMode == t;
+        int m = presetModeOf(token);
+        return m >= 0 && !workModeOn && mode == m;
+    }
+
+    private void selectFallbackModule() {
+        if (mode == 11) {
+            workModeOn = false;
+            return;
+        }
+        for (int i = 0; i < moduleOrder.size(); i++) {
+            String token = moduleOrder.get(i);
+            int m = presetModeOf(token);
+            if (m >= 0) {
+                if (m == 11) continue;
+                workModeOn = false;
+                mode = m;
+                lastMode = m;
+                return;
+            }
+            int t = customTypeOf(token);
+            if (t >= 0) {
+                workModeOn = true;
+                workMode = t;
+                return;
+            }
+        }
+        workModeOn = false;
+        mode = 11;
+    }
+
+    private void deleteModuleToken(String token) {
+        if (!moduleOrder.remove(token)) return;
+        int t = customTypeOf(token);
+        boolean active = isModuleActive(token);
+        if (t >= 0) workTimingOn[t] = false;
+        if (active) selectFallbackModule();
+        save();
+        refreshAll();
+    }
+
+    private void confirmDeleteModule(final String token, final String name) {
+        new AlertDialog.Builder(this)
+                .setTitle("删除模块")
+                .setMessage("确定删除「" + name + "」？")
+                .setPositiveButton("删除", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        deleteModuleToken(token);
+                        Toast.makeText(MainActivity.this, "已删除模块", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showModuleActions(final String token) {
+        final String name = moduleName(token);
+        final String[] items = {"上移", "下移", "移到最前", "移到最后", "删除"};
+        new AlertDialog.Builder(this)
+                .setTitle(name)
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        int idx = moduleOrder.indexOf(token);
+                        if (idx < 0) return;
+                        if (which == 0) {
+                            if (idx == 0) {
+                                Toast.makeText(MainActivity.this, "已经在最前", Toast.LENGTH_SHORT).show();
+                                return;
+                            }
+                            moduleOrder.set(idx, moduleOrder.get(idx - 1));
+                            moduleOrder.set(idx - 1, token);
+                        } else if (which == 1) {
+                            if (idx >= moduleOrder.size() - 1) {
+                                Toast.makeText(MainActivity.this, "已经在最后", Toast.LENGTH_SHORT).show();
+                                return;
+                            }
+                            moduleOrder.set(idx, moduleOrder.get(idx + 1));
+                            moduleOrder.set(idx + 1, token);
+                        } else if (which == 2) {
+                            if (idx == 0) return;
+                            moduleOrder.remove(idx);
+                            moduleOrder.add(0, token);
+                        } else if (which == 3) {
+                            if (idx >= moduleOrder.size() - 1) return;
+                            moduleOrder.remove(idx);
+                            moduleOrder.add(token);
+                        } else if (which == 4) {
+                            confirmDeleteModule(token, name);
+                            return;
+                        }
+                        save();
+                        refreshAll();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
     // ---------------- 效果网格 ----------------
 
     private TextView effCurrent;
@@ -1073,9 +1243,14 @@ public class MainActivity extends Activity {
     private void buildEffects() {
         effRow.removeAllViews();
         int per = 4;
-        int customCount = 0;
-        for (int t = 0; t <= 10; t++) if (workTimingOn[t]) customCount++;
-        int total = EFF_MODE.length + customCount;
+        List<String> tokens = new ArrayList<String>();
+        for (int i = 0; i < moduleOrder.size(); i++) {
+            String token = moduleOrder.get(i);
+            int customType = customTypeOf(token);
+            if (customType >= 0 && !workTimingOn[customType]) continue;
+            if (isValidModuleToken(token)) tokens.add(token);
+        }
+        int total = tokens.size();
         int rows = (total + per - 1) / per;
         for (int r = 0; r < rows; r++) {
             LinearLayout line = new LinearLayout(this);
@@ -1092,19 +1267,13 @@ public class MainActivity extends Activity {
                     continue;
                 }
 
-                boolean custom = idx >= EFF_MODE.length;
-                int customType = -1;
-                if (custom) {
-                    int nth = idx - EFF_MODE.length;
-                    for (int t = 0; t <= 10; t++) {
-                        if (!workTimingOn[t]) continue;
-                        if (nth == 0) { customType = t; break; }
-                        nth--;
-                    }
-                }
-                final int cellMode = custom ? 100 + customType : EFF_MODE[idx];
-                String cellName = custom ? workModeName(customType) : EFF_NAME[idx];
-                String cellDesc = custom ? "自定义" : EFF_DESC[idx];
+                final String cellToken = tokens.get(idx);
+                int presetMode = presetModeOf(cellToken);
+                boolean custom = presetMode < 0;
+                int customType = custom ? customTypeOf(cellToken) : -1;
+                final int cellMode = custom ? 100 + customType : presetMode;
+                String cellName = custom ? workModeName(customType) : EFF_NAME[idxOf(presetMode)];
+                String cellDesc = custom ? "自定义" : EFF_DESC[idxOf(presetMode)];
 
                 LinearLayout cell = new LinearLayout(this);
                 cell.setOrientation(LinearLayout.VERTICAL);
@@ -1122,6 +1291,14 @@ public class MainActivity extends Activity {
                 cell.addView(d, ui.lp(-2, -2, 3, 0));
 
                 attachTap(cell, cellMode == 11 ? Haptics.HEAVY : Haptics.LIGHT);
+                cell.setOnLongClickListener(new View.OnLongClickListener() {
+                    @Override
+                    public boolean onLongClick(View v) {
+                        Haptics.tap(MainActivity.this, Haptics.HEAVY);
+                        showModuleActions(cellToken);
+                        return true;
+                    }
+                });
                 cell.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -1621,6 +1798,7 @@ public class MainActivity extends Activity {
             }
             workTimingOn[i] = true;
         }
+        loadModuleOrder();
 
         for (int i = 0; i < 4; i++) {
             cols[i] = readInt("p" + i, cols[i]);
@@ -1686,6 +1864,12 @@ public class MainActivity extends Activity {
                 e.remove("work_timing_" + i);
             }
         }
+        StringBuilder order = new StringBuilder();
+        for (int i = 0; i < moduleOrder.size(); i++) {
+            if (i > 0) order.append(',');
+            order.append(moduleOrder.get(i));
+        }
+        e.putString("module_order", order.toString());
         e.putInt("p0", cols[0]);
         e.putInt("p1", cols[1]);
         e.putInt("p2", cols[2]);
