@@ -4,7 +4,7 @@
 
 iQOO 13（V2408A）后盖 Monster Halo 光环控制工具。Android 应用负责界面、参数和状态显示；root 执行器负责灯光下发和 HAL 停止拦截。
 
-当前版本：v21.15（versionCode 220）。
+当前版本：v21.16（versionCode 221）。
 
 ## 验证环境
 
@@ -110,7 +110,7 @@ App 在“效果”卡片的模块下面放了一个“+”方框。点开后先
 - 更换执行器版本或一键启动失败时，使用顶部「重装 / 重启执行器」。
 - 一键启动部署到 `/data/adb/monster_halo_pub/`，并在 `/data/local/tmp/monster_halo.lock` 申请单实例锁。
 - 一键启动不覆盖已有的 `/data/adb/monster_halo_pub/filter`。文件不存在时写入 `pass-system`。
-- `filter=block` 只在光环开启时拦截官方 SET/EFF。关闭光环（包括多段中的关闭阶段）时，官方 SET/EFF 放行。
+- `filter=block` 只在光环开启时拦截官方 SET/EFF。关闭光环（包括多段中的关闭阶段）时，官方 SET/EFF/STOP 全部放行，官方氛围光效能正常关闭。
 - `halo_hook17` 与 `halo_hook_pub` 不能同时运行。对外版一键启动前会检查 `halo_hook17`。
 - 状态文件为 `/storage/emulated/0/Android/data/com.dsh.halo.pub/files/halo_status.json`。旧执行器缺少 `attached` 字段时，App 显示「旧执行器 · 未验证」。
 - 模块的顺序和删除只影响主效果网格；多段编排和「试听全部效果」仍按原有 8 个预设工作。
@@ -173,7 +173,7 @@ export KEY_ALIAS=halo
 - `SharedPreferences`（`/data/user/0/com.dsh.halo.pub/shared_prefs/halo.xml`）
 - `ro.product.model`、`ro.build.display.id`（通过 `getprop`）
 - `/dev/vlight`：`ioctl(0xC1387612, 312 字节)` 下发效果；`ioctl(0x760F)` 停止
-- `vlight-service`：ptrace attach，匹配并修改需要拦截的 ioctl 参数。默认修改 STOP；`filter=block` 且光环开启时也修改 SET/EFF
+- `vlight-service`：ptrace attach，匹配并修改需要拦截的 ioctl 参数。光环开启时修改 STOP；`filter=block` 且光环开启时也修改 SET/EFF；关闭光环后完全放行
 - `/sys/class/leds/aw22xxx_led/effect`：读取状态，值为 `0x00` 时写入 `1`
 - `/data/adb/monster_halo_pub/filter`：只读
 - 状态文件 `/storage/emulated/0/Android/data/com.dsh.halo.pub/files/halo_status.json`
@@ -211,6 +211,12 @@ rmdir /data/adb/monster_halo_pub 2>/dev/null
 MIT License，见 [LICENSE](LICENSE)。允许使用、修改和再分发；需要保留版权声明和许可声明。
 
 ## 版本记录
+
+### v21.16（versionCode 221）- 2026-12-18
+
+- 执行器：关闭光环（`mode=11`，含多段关闭阶段）时不再拦截官方 STOP，修复官方氛围光效打开后关不掉的问题。
+- 执行器：光环开启时继续保护我们的效果，STOP 拦截逻辑不变；`filter=block` 行为不变。
+- 文档：更新关闭光环时官方 SET/EFF/STOP 全部放行的说明。
 
 ### v21.15（versionCode 220）- 2026-12-18
 

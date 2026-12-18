@@ -3,7 +3,7 @@
  */
 // halo_hook_pub / halo_hook17（同一份逻辑，路径不同）
 // 轮询 prefs → 312 ioctl；ptrace attach vlight-service，默认只拦 STOP
-// filter=block 只在“光环开启”时连官方 SET/EFF 一起拦；关闭光环后官方灯效一律放行
+// filter=block 只在“光环开启”时连官方 SET/EFF 一起拦；关闭光环后官方 SET/EFF/STOP 一律放行
 // 多段：prefs.stages（字符串变化时复位计时）；stage_on 是总开关；mode=11 关灯优先
 // 状态：halo_status.json（含 attached，表示真的接管了灯光服务）
 //
@@ -58,7 +58,6 @@ static int g_fd = -1;
 static int g_lock_fd = -1;
 static unsigned long g_blocked = 0;
 static int g_block_set = 0;   // 0=只拦stop；1=光环开启时全部拦（关闭后仍放行官方）
-static long long g_last_sys_set = 0;
 static unsigned int g_seen_cmds[12];
 static int g_seen_n = 0;
 static void note_cmd(unsigned int cmd) {
@@ -890,19 +889,12 @@ int main(int argc, char **argv) {
                             // 光环关闭（含 stage 关闭）一律放行，官方灯效必须可用。
                             if (g_block_set && em != 11) {
                                 hit = 1;
-                            } else {
-                                // 只有真正放行的 SET 才记录，供 1.5s 自停保护使用；
-                                // 被 block 拦下的 SET 不该让之后的 STOP 被误拦。
-                                g_last_sys_set = now_ms();
                             }
                         } else if (cmd == 0x760fu) {
+                            // 只有我们的效果在播时才拦 STOP。光环关闭时完全
+                            // 放行官方 STOP，避免官方氛围光效关不掉。
                             if (em != 11) {
-                                hit = 1;                       // 我们的效果在播，保护它
-                            } else {
-                                // App 是关闭的，灯归官方：
-                                // 紧跟它自己 SET 的 stop 是播完自停 -> 拦，保住效果；
-                                // 隔得久的 stop 是拔电/关开关的收场 -> 放行
-                                hit = ((now_ms() - g_last_sys_set) < 1500) ? 1 : 0;
+                                hit = 1;
                             }
                         }
                     }

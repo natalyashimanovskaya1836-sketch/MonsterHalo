@@ -2,7 +2,7 @@
 
 > 说明：下文里的路径均为**仓库相对路径**（如 `app/`、`src/`、`docs/`）。本文以对外版（包名 `com.dsh.halo.pub`、执行器 `halo_hook_pub`）为例。
 
-> 写于 2026-12-18 · 对应 versionName 21.15 / versionCode 220
+> 写于 2026-12-18 · 对应 versionName 21.16 / versionCode 221
 > 配套执行器：halo_hook_pub（v15 逻辑）
 > 设备：iQOO 13（V2408A）
 
@@ -113,7 +113,7 @@
 
 关键参数：
 - `--min-sdk-version 26` / `--target-sdk-version 37`
-- `--version-code 220` / `--version-name 21.15`
+- `--version-code 221` / `--version-name 21.16`
 - 签名 v1 + v2（apksigner 默认还会带 v3）
 - `build-hook.sh` 编译后会检查 ELF 架构，x86 结果不会覆盖执行器资产
 
@@ -403,7 +403,7 @@ App 的“效果”卡片里有“+”方框，点开后先列出 Type 0–Type 
 
 | 命令 | 什么时候吞 |
 |---|---|
-| `0x760f` | 光环开启时（保护我们的效果）；关闭时只吞系统 SET 后 1.5 秒内的自停 STOP |
+| `0x760f` | 仅在光环开启时吞（保护我们的效果）；关闭光环（含多段关闭阶段）时完全放行，让官方 UI 能正常关掉官方灯效 |
 | `0xc1387612` | 仅 `filter=block` 且光环开启时；关闭光环后一律放行 |
 | `0xc020760c` | 同上，仅 `filter=block` 且光环开启时 |
 
@@ -419,8 +419,8 @@ App 的“效果”卡片里有“+”方框，点开后先列出 Type 0–Type 
 
 | 内容 | 行为 |
 |---|---|
-| `pass-system`（默认） | 光环开启时吞 STOP；关闭时只保护系统 SET 后 1.5 秒内的自停 STOP。官方 SET/EFF 放行。 |
-| `block` | 只在光环开启时 STOP + SET + EFF 全吞；关闭光环后官方 SET/EFF 仍然放行，不会锁死系统灯效。 |
+| `pass-system`（默认） | 光环开启时吞 STOP；关闭光环后官方 SET/EFF/STOP 全部放行，官方氛围光效能正常关闭。 |
+| `block` | 只在光环开启时 STOP + SET + EFF 全吞；关闭光环后官方 SET/EFF/STOP 全部放行，不会锁死系统灯效。 |
 
 执行器启动时读一次。切换后要重启执行器；正常退出用 SIGTERM，让主线程 DETACH，不要用 `kill -9` 当常规步骤：
 
