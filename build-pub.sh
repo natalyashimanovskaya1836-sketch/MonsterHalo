@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Monster Halo 对外版构建脚本
-# 需要：JDK（javac/java）、Android SDK（platform 34 + build-tools 35）、zip
+# 需要：JDK（javac/java）、Android SDK（platform 37 + build-tools 35）、zip
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -13,7 +13,13 @@ if [ -z "${ANDROID_HOME:-}" ] && [ -z "${BT_DIR:-}" ]; then
 fi
 
 BT="${BT_DIR:-$ANDROID_HOME/build-tools/35.0.0}"
-ANDROID_JAR="${ANDROID_JAR:-$ANDROID_HOME/platforms/android-34/android.jar}"
+if [ -z "${ANDROID_JAR:-}" ]; then
+  if [ -f "$ANDROID_HOME/platforms/android-37.0/android.jar" ]; then
+    ANDROID_JAR="$ANDROID_HOME/platforms/android-37.0/android.jar"
+  else
+    ANDROID_JAR="$ANDROID_HOME/platforms/android-37/android.jar"
+  fi
+fi
 D8_JAR="${D8_JAR:-$BT/lib/d8.jar}"
 KS="${KS:-$ROOT/keystore.jks}"
 : "${KS_PASS:?错误：请 export KS_PASS=<keystore 密码>}"
@@ -52,9 +58,9 @@ echo "[2/7] 资源链接"
   --manifest "$APP/AndroidManifest.xml" \
   --java "$OUT/gen" \
   --min-sdk-version 26 \
-  --target-sdk-version 27 \
-  --version-code 218 \
-  --version-name "21.13" \
+  --target-sdk-version 37 \
+  --version-code 219 \
+  --version-name "21.14" \
   $(find "$OUT/compiled" -name '*.flat' | sort)
 
 echo "[3/7] javac"

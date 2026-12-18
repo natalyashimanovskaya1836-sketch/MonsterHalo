@@ -9,6 +9,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.content.SharedPreferences;
+import android.graphics.Insets;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -18,6 +19,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -96,6 +98,7 @@ public class MainActivity extends Activity {
     private View statusDot;
     private LinearLayout connectRow;
     private TextView connectBtn;
+    private AlertDialog typeDevDialog;
     private boolean starting = false;
     private Runnable tourNext;
 
@@ -296,6 +299,18 @@ public class MainActivity extends Activity {
         sv.setBackgroundColor(Ui.BG);
         sv.setVerticalScrollBarEnabled(false);
         sv.setFillViewport(false);
+        if (Build.VERSION.SDK_INT >= 35) {
+            // Android 15+ 的 targetSdk 35+ 会强制 edge-to-edge，自己把状态栏/导航栏让出来。
+            sv.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+                @Override
+                public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                    Insets bars = insets.getInsets(
+                            WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                    v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                    return insets;
+                }
+            });
+        }
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -590,7 +605,7 @@ public class MainActivity extends Activity {
 
         TextView notice = ui.text(
                 "这是从官方接口里扒出来的所有 type。开发者没有逐一试过，可以自行探索。\n"
-                        + "点一下即可切换；右侧可以改名、调时序。保存时序后会在效果区生成一个同名模块。",
+                        + "点一下即可切换；右侧可以改名、调时序。保存时序后会自动生成同名模块并切过去。",
                 11.5f, Ui.SUB);
         notice.setLineSpacing(0, 1.1f);
         notice.setBackground(ui.round(0xFF1B1B21, 14));
@@ -659,11 +674,12 @@ public class MainActivity extends Activity {
 
         ScrollView sv = new ScrollView(this);
         sv.addView(box, new ViewGroup.LayoutParams(-1, -2));
-        new AlertDialog.Builder(this)
+        typeDevDialog = new AlertDialog.Builder(this)
                 .setTitle("开发 · 官方 Type")
                 .setView(sv)
                 .setNegativeButton("关闭", null)
-                .show();
+                .create();
+        typeDevDialog.show();
     }
 
     /** 选中一个官方 type，交给执行器原样下发。 */
@@ -742,31 +758,65 @@ public class MainActivity extends Activity {
     }
 
     /** 每个官方 type 一份四灯时序；保存后刷新效果区，同 type 只保留一个模块。 */
+    private int timingSliderMs(int progress) {
+        return (progress + 1) * 50;
+    }
+
+    private int timingMsToProgress(int ms) {
+        int v = Math.max(50, Math.min(10000, ms));
+        return Math.max(0, Math.min(199, (v + 25) / 50 - 1));
+    }
+
+    private String timingSeconds(int ms) {
+        return String.format("%.2f 秒", ms / 1000f);
+    }
+
+    /** 每个官方 type 一份四灯节奏；滑块保存后自动成为效果区模块并切过去。 */
     private void editWorkTiming(final int type) {
+        final AlertDialog dev = typeDevDialog;
+        final boolean hadModule = workTimingOn[type];
+
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(ui.dp(18), ui.dp(12), ui.dp(18), ui.dp(4));
 
-        box.addView(ui.text(
-                "四灯分开填，每行 t1,t2,t3,t4,u18（毫秒，0–60000）。"
-                        + "保存后会生成一个模块，名称沿用当前名称。",
-                11f, Ui.FAINT));
+        TextView help = ui.text(
+                "时序就是每颗灯亮灭变化的快慢：滑块往左更快，往右更慢。"
+                        + "四灯不同会前后错开，看起来像流动/拖尾；相同会一起变。\n"
+                        + "保存后自动生成同名模块并切过去，实际观感还跟 Type 有关。",
+                11.5f, Ui.SUB);
+        help.setLineSpacing(0, 1.1f);
+        help.setBackground(ui.round(0xFF1B1B21, 14));
+        help.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+        box.addView(help);
 
-        final EditText[] inputs = new EditText[4];
+        final int[] values = new int[4];
         for (int lamp = 0; lamp < 4; lamp++) {
-            box.addView(ui.text("灯 " + (lamp + 1), 11.5f, Ui.SUB),
-                    ui.lp(-1, -2, 9, 0));
-            EditText e = new EditText(this);
-            e.setSingleLine(true);
-            e.setTextSize(13f);
-            e.setTextColor(Ui.TEXT);
-            e.setHintTextColor(Ui.FAINT);
-            e.setHint("t1,t2,t3,t4,u18");
-            e.setText(formatLampTiming(workTiming[type][lamp]));
-            e.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
-            e.setBackground(ui.round(0xFF17171C, 10));
-            inputs[lamp] = e;
-            box.addView(e, ui.lp(-1, -2, 4, 0));
+            final int li = lamp;
+            int initial = timingSliderMs(timingMsToProgress(workTiming[type][lamp][0]));
+            values[lamp] = initial;
+
+            LinearLayout titleRow = new LinearLayout(this);
+            titleRow.setOrientation(LinearLayout.HORIZONTAL);
+            titleRow.setGravity(Gravity.CENTER_VERTICAL);
+            TextView label = ui.text("灯 " + (lamp + 1), 13f, Ui.TEXT);
+            label.setTypeface(Ui.MEDIUM);
+            titleRow.addView(label, new LinearLayout.LayoutParams(0, -2, 1f));
+            final TextView value = ui.text(timingSeconds(initial), 12.5f, Ui.PINK);
+            titleRow.addView(value);
+            box.addView(titleRow, ui.lp(-1, -2, 14, 0));
+
+            SeekBar slider = ui.slider(199, timingMsToProgress(initial));
+            slider.setOnSeekBarChangeListener(new SimpleSeek() {
+                @Override
+                public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
+                    int ms = timingSliderMs(progress);
+                    values[li] = ms;
+                    value.setText(timingSeconds(ms));
+                    if (fromUser) tick();
+                }
+            });
+            box.addView(slider, ui.lp(-1, -2, 2, 0));
         }
 
         ScrollView sv = new ScrollView(this);
@@ -774,13 +824,13 @@ public class MainActivity extends Activity {
         AlertDialog.Builder b = new AlertDialog.Builder(this)
                 .setTitle("时序 · Type " + type)
                 .setView(sv)
-                .setPositiveButton("保存", null)
+                .setPositiveButton("保存并应用", null)
                 .setNegativeButton("取消", null);
-        if (workTimingOn[type]) b.setNeutralButton("移除模块", null);
+        if (hadModule) b.setNeutralButton("移除模块", null);
         final AlertDialog d = b.create();
         d.show();
 
-        if (workTimingOn[type]) {
+        if (hadModule) {
             d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(
                     new View.OnClickListener() {
                         @Override
@@ -791,6 +841,7 @@ public class MainActivity extends Activity {
                             refreshAll();
                             Toast.makeText(MainActivity.this, "已移除模块", Toast.LENGTH_SHORT).show();
                             d.dismiss();
+                            closeTypeDev(dev);
                         }
                     });
         }
@@ -798,27 +849,28 @@ public class MainActivity extends Activity {
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        int[][] tmp = new int[4][5];
                         for (int lamp = 0; lamp < 4; lamp++) {
-                            if (!parseLampTiming(inputs[lamp].getText().toString(), tmp[lamp])) {
-                                Toast.makeText(MainActivity.this,
-                                        "灯 " + (lamp + 1) + " 格式应为 t1,t2,t3,t4,u18，范围 0–60000",
-                                        Toast.LENGTH_SHORT).show();
-                                return;
+                            for (int j = 0; j < 4; j++) {
+                                workTiming[type][lamp][j] = values[lamp];
                             }
-                        }
-                        for (int lamp = 0; lamp < 4; lamp++) {
-                            System.arraycopy(tmp[lamp], 0, workTiming[type][lamp], 0, 5);
+                            workTiming[type][lamp][4] = 0;
                         }
                         workTimingOn[type] = true;
-                        save();
-                        refreshAll();
+                        applyWorkMode(type);
                         Toast.makeText(MainActivity.this,
-                                "已保存时序并添加模块：" + workModeName(type),
+                                (hadModule ? "已更新并应用模块：" : "已添加并应用模块：")
+                                        + workModeName(type),
                                 Toast.LENGTH_SHORT).show();
                         d.dismiss();
+                        closeTypeDev(dev);
                     }
                 });
+    }
+
+    private void closeTypeDev(AlertDialog dev) {
+        if (dev == null) return;
+        dev.dismiss();
+        if (typeDevDialog == dev) typeDevDialog = null;
     }
 
     private void renameWorkMode(final int type, final TextView label) {
