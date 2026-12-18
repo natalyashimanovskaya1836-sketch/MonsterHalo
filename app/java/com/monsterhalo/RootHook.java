@@ -1,4 +1,4 @@
-package com.dsh.halo;
+package com.monsterhalo;
 
 import android.content.Context;
 
@@ -94,8 +94,8 @@ public final class RootHook {
                     + "sleep 3; "
                     + "P=$(pidof halo_hook_pub 2>/dev/null | awk '{print $1}'); "
                     + "if [ -z \"$P\" ]; then echo \"DEPLOY_FAIL\"; tail -5 /data/adb/monster_halo_pub/hook17.log 2>/dev/null; "
-                    + "elif grep -q '\"attached\":1' /storage/emulated/0/Android/data/com.dsh.halo.pub/files/halo_status.json 2>/dev/null "
-                    + "&& grep -q '\"pid\":'$P /storage/emulated/0/Android/data/com.dsh.halo.pub/files/halo_status.json 2>/dev/null; then echo \"DEPLOY_OK pid=$P\"; "
+                    + "elif grep -q '\"attached\":1' /storage/emulated/0/Android/data/com.monsterhalo.pub/files/halo_status.json 2>/dev/null "
+                    + "&& grep -q '\"pid\":'$P /storage/emulated/0/Android/data/com.monsterhalo.pub/files/halo_status.json 2>/dev/null; then echo \"DEPLOY_OK pid=$P\"; "
                     + "else echo \"DEPLOY_WARN pid=$P\"; fi";
             Process p = Runtime.getRuntime().exec(new String[]{su, "-c", cmd});
             if (!p.waitFor(60, TimeUnit.SECONDS)) {

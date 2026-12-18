@@ -4,7 +4,7 @@
 
 iQOO 13（V2408A）后盖 Monster Halo 光环控制工具。Android 应用负责界面、参数和状态显示；root 执行器负责灯光下发和 HAL 停止拦截。
 
-当前版本：v21.16（versionCode 221）。
+当前版本：v21.17（versionCode 222）。v21.17 起应用包名改为 `com.monsterhalo.pub`，旧版不能直接覆盖升级，需要安装新包；旧版里的模块和配置不会自动带过去。
 
 ## 验证环境
 
@@ -14,11 +14,11 @@ iQOO 13（V2408A）后盖 Monster Halo 光环控制工具。Android 应用负责
 | 系统 | OriginOS 17.0 / Android 17 |
 | 版本号 | `PD2408D_A_17.2.13.3.W10` |
 | root | KernelSU 临时内核 root |
-| 执行器 | `halo_hook_pub`（package `com.dsh.halo.pub`） |
+| 执行器 | `halo_hook_pub`（package `com.monsterhalo.pub`） |
 
 ## 组成
 
-- `app/`：Android 应用源码，包名 `com.dsh.halo.pub`，minSdk 26，targetSdk 37。
+- `app/`：Android 应用源码，包名 `com.monsterhalo.pub`，minSdk 26，targetSdk 37。
 - `app/assets/halo_hook_pub`：AArch64 静态执行器，由 `src/halo_hook_pub.c` 编译。
 - `src/halo_hook_pub.c`：对外版执行器源码。
 - `src/halo_hook17.c`：自用版执行器源码，与对外版有三处路径常量不同。
@@ -112,7 +112,7 @@ App 在“效果”卡片的模块下面放了一个“+”方框。点开后先
 - 一键启动不覆盖已有的 `/data/adb/monster_halo_pub/filter`。文件不存在时写入 `pass-system`。
 - `filter=block` 只在光环开启时拦截官方 SET/EFF。关闭光环（包括多段中的关闭阶段）时，官方 SET/EFF/STOP 全部放行，官方氛围光效能正常关闭。
 - `halo_hook17` 与 `halo_hook_pub` 不能同时运行。对外版一键启动前会检查 `halo_hook17`。
-- 状态文件为 `/storage/emulated/0/Android/data/com.dsh.halo.pub/files/halo_status.json`。旧执行器缺少 `attached` 字段时，App 显示「旧执行器 · 未验证」。
+- 状态文件为 `/storage/emulated/0/Android/data/com.monsterhalo.pub/files/halo_status.json`。旧执行器缺少 `attached` 字段时，App 显示「旧执行器 · 未验证」。
 - 模块的顺序和删除只影响主效果网格；多段编排和「试听全部效果」仍按原有 8 个预设工作。
 - 每个官方 Type 目前只对应一个自定义模块；再次保存是更新。
 - 自定义时序统一为每灯一个秒数，写入 `t1=t2=t3=t4`、`u18=0`，没有逐阶段的 `u18` 调节。
@@ -150,7 +150,7 @@ export KEY_ALIAS=halo
 
 `src/halo_hook17.c` 与 `src/halo_hook_pub.c` 有三处路径常量不同，使用相同编译参数。
 
-发布 APK 的签名证书 SHA-256：`8D:BF:D7:28:6E:77:2C:52:1B:3D:BF:39:77:DE:81:90:F1:3A:D8:EF:F7:39:1B:21:0B:13:FB:DB:4D:5A:CB:74`（keystore alias `wheel`）。
+APK 使用新的签名证书，SHA-256：`DE:B3:09:4B:79:77:8A:51:24:31:89:C7:9C:D2:13:18:7B:9E:3E:7E:AE:15:74:11:46:87:78:02:03:3E:B0:5F`（keystore alias `halo`）。v21.17 更换了包名和签名证书，旧版 APK 无法覆盖升级。
 
 `--target-sdk-version 37`。App 只申请 `VIBRATE`，状态文件写在 App 自己的外部私有目录，不需要存储权限；Android 15+ 的强制 edge-to-edge 已通过 `WindowInsets` 给状态栏/导航栏留出间距。
 
@@ -170,13 +170,13 @@ export KEY_ALIAS=halo
 
 访问项：
 
-- `SharedPreferences`（`/data/user/0/com.dsh.halo.pub/shared_prefs/halo.xml`）
+- `SharedPreferences`（`/data/user/0/com.monsterhalo.pub/shared_prefs/halo.xml`）
 - `ro.product.model`、`ro.build.display.id`（通过 `getprop`）
 - `/dev/vlight`：`ioctl(0xC1387612, 312 字节)` 下发效果；`ioctl(0x760F)` 停止
 - `vlight-service`：ptrace attach，匹配并修改需要拦截的 ioctl 参数。光环开启时修改 STOP；`filter=block` 且光环开启时也修改 SET/EFF；关闭光环后完全放行
 - `/sys/class/leds/aw22xxx_led/effect`：读取状态，值为 `0x00` 时写入 `1`
 - `/data/adb/monster_halo_pub/filter`：只读
-- 状态文件 `/storage/emulated/0/Android/data/com.dsh.halo.pub/files/halo_status.json`
+- 状态文件 `/storage/emulated/0/Android/data/com.monsterhalo.pub/files/halo_status.json`
 - 单实例锁 `/data/local/tmp/monster_halo.lock`
 
 不访问：
@@ -211,6 +211,12 @@ rmdir /data/adb/monster_halo_pub 2>/dev/null
 MIT License，见 [LICENSE](LICENSE)。允许使用、修改和再分发；需要保留版权声明和许可声明。
 
 ## 版本记录
+
+### v21.17（versionCode 222）- 2026-12-18
+
+- 包名改为 `com.monsterhalo.pub`，并更换新的签名证书。这是新的应用包，不能直接覆盖旧版；旧版里的模块和配置不会自动带过去。
+- 执行器内置的 SharedPreferences 和状态文件路径同步切换。
+- 功能不变：官方 Type 0–10、模块、滑块、多段和原有 8 个预设都保持原样。
 
 ### v21.16（versionCode 221）- 2026-12-18
 

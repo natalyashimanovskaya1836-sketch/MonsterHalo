@@ -3,7 +3,7 @@
  * Monster Halo 光环控制台 —— 仅限 iQOO 13（V2408A）
  * 仅验证于 Android 17 / PD2408D_A_17.2.13.3.W10，其它版本未测试。
  */
-package com.dsh.halo;
+package com.monsterhalo;
 
 import android.app.Activity;
 import android.app.AlertDialog;

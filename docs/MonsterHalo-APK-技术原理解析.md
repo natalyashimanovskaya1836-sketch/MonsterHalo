@@ -1,8 +1,8 @@
-# Monster Halo（com.dsh.halo.pub）APK 技术原理解析
+# Monster Halo（com.monsterhalo.pub）APK 技术原理解析
 
-> 说明：下文里的路径均为**仓库相对路径**（如 `app/`、`src/`、`docs/`）。本文以对外版（包名 `com.dsh.halo.pub`、执行器 `halo_hook_pub`）为例。
+> 说明：下文里的路径均为**仓库相对路径**（如 `app/`、`src/`、`docs/`）。本文以对外版（包名 `com.monsterhalo.pub`、执行器 `halo_hook_pub`）为例。
 
-> 写于 2026-12-18 · 对应 versionName 21.16 / versionCode 221
+> 写于 2026-12-18 · 对应 versionName 21.17 / versionCode 222
 > 配套执行器：halo_hook_pub（v15 逻辑）
 > 设备：iQOO 13（V2408A）
 
@@ -23,7 +23,7 @@
 
 ```
 ┌─────────────────────────────────────────────────────┐
-│  com.dsh.halo.pub（本 APK，普通 App，无 root）            │
+│  com.monsterhalo.pub（本 APK，普通 App，无 root）            │
 │                                                     │
 │  MainActivity                                        │
 │   ├─ 效果/颜色/速度/多段 UI                      │
@@ -31,7 +31,7 @@
 │   ├─ ColorPicker / HueWheel  四灯取色                 │
 │   └─ load()/save() → SharedPreferences               │
 │                                                     │
-│  写：/data/user/0/com.dsh.halo.pub/shared_prefs/halo.xml │
+│  写：/data/user/0/com.monsterhalo.pub/shared_prefs/halo.xml │
 │  读：.../files/halo_status.json（判在线）             │
 └──────────────────────┬──────────────────────────────┘
                        │ 只有文件，没有 Binder/root
@@ -113,7 +113,7 @@
 
 关键参数：
 - `--min-sdk-version 26` / `--target-sdk-version 37`
-- `--version-code 221` / `--version-name 21.16`
+- `--version-code 222` / `--version-name 21.17`
 - 签名 v1 + v2（apksigner 默认还会带 v3）
 - `build-hook.sh` 编译后会检查 ELF 架构，x86 结果不会覆盖执行器资产
 
@@ -131,7 +131,7 @@ pm install -r -t /data/local/tmp/h.apk
 ### 4.2 代码结构
 
 ```
-app/java/com/dsh/halo/
+app/java/com/monsterhalo/
 ├─ MainActivity.java   约 1960 行，界面 + 数据层
 ├─ Ui.java             视觉底座：颜色、卡片、滑杆、色环、按钮
 ├─ HaloPreview.java    后盖示意预览（抠图 + 四段遮罩 + 动画）
@@ -216,7 +216,7 @@ SRC_W = 460, SRC_H = 434
 
 ### 4.5 数据层：SharedPreferences 协议
 
-**prefs 文件**：`/data/user/0/com.dsh.halo.pub/shared_prefs/halo.xml`
+**prefs 文件**：`/data/user/0/com.monsterhalo.pub/shared_prefs/halo.xml`
 
 当前 App 写的键：
 
@@ -433,7 +433,7 @@ cd /data/adb/monster_halo_pub && setsid ./halo_hook_pub >hook17.log 2>&1 </dev/n
 
 ### 5.7 状态回写
 
-每 2 秒写 `/storage/emulated/0/Android/data/com.dsh.halo.pub/files/halo_status.json`：
+每 2 秒写 `/storage/emulated/0/Android/data/com.monsterhalo.pub/files/halo_status.json`：
 
 ```json
 {"scene":"idle","mode":6,"type":5,"stages":0,"attached":1,"apply_ok":1,"errno":0,"pid":12345,"fw":"PD2408D_A_17.2.13.3.W10","last_ok":181533200,"ts":181533231}
@@ -509,10 +509,10 @@ cd /data/adb/monster_halo_pub && setsid ./halo_hook_pub >hook17.log 2>&1 </dev/n
 
 | 路径 | 说明 |
 |---|---|
-| `app/java/com/dsh/halo/MainActivity.java` | 界面 + 数据层 |
-| `app/java/com/dsh/halo/Ui.java` | 视觉底座 |
-| `app/java/com/dsh/halo/HaloPreview.java` | 后盖预览 |
-| `app/java/com/dsh/halo/ToggleView.java` | 自绘开关 |
+| `app/java/com/monsterhalo/MainActivity.java` | 界面 + 数据层 |
+| `app/java/com/monsterhalo/Ui.java` | 视觉底座 |
+| `app/java/com/monsterhalo/HaloPreview.java` | 后盖预览 |
+| `app/java/com/monsterhalo/ToggleView.java` | 自绘开关 |
 | `app/assets/halo_phone.png` | 官方后盖底图 |
 | `app/assets/halo_ring0..3.png` | 官方光环四段遮罩 |
 | `build-pub.sh` | 构建脚本 |
@@ -523,7 +523,7 @@ cd /data/adb/monster_halo_pub && setsid ./halo_hook_pub >hook17.log 2>&1 </dev/n
 | `/data/adb/monster_halo_pub/hook17.log` | 执行器日志 |
 | `/data/adb/monster_halo_pub/filter` | 拦截开关（pass-system / block） |
 | `/data/local/tmp/monster_halo.lock` | 单实例锁（进程退出由内核释放，文件会保留） |
-| `/storage/emulated/0/Android/data/com.dsh.halo.pub/files/halo_status.json` | 状态文件 |
+| `/storage/emulated/0/Android/data/com.monsterhalo.pub/files/halo_status.json` | 状态文件 |
 | `HaloControlPub.apk`（或自行构建的 APK） | 安装包 |
 
 ---

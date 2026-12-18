@@ -47,8 +47,8 @@ static void on_sig(int s) { (void)s; g_stop = 1; }
 #define CMD_STOP 0x0000760fUL
 #define SZ 312
 
-#define PREFS   "/data/user/0/com.dsh.halo.pub/shared_prefs/halo.xml"
-#define ST_DIR  "/storage/emulated/0/Android/data/com.dsh.halo.pub/files"
+#define PREFS   "/data/user/0/com.monsterhalo.pub/shared_prefs/halo.xml"
+#define ST_DIR  "/storage/emulated/0/Android/data/com.monsterhalo.pub/files"
 #define ST_PATH ST_DIR "/halo_status.json"
 #define LOCK_PATH "/data/local/tmp/monster_halo.lock"
 

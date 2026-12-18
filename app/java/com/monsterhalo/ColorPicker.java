@@ -1,4 +1,4 @@
-package com.dsh.halo;
+package com.monsterhalo;
 
 import android.app.Dialog;
 import android.content.Context;
