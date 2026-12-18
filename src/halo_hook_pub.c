@@ -78,6 +78,12 @@ static int   speed_ms = 0;
 static int   u18_ms = 0;
 static int   amp = 100;
 
+// 官方 WorkMode 覆盖：App 在“+”开发界面里选 0–10，只覆盖 312 的 type，
+// 其它时间参数仍按原来的效果模式生成。默认关闭，关闭时原有映射不变。
+static int   work_mode_on = 0;
+static int   work_mode = 0;
+static int   g_last_type = 0;
+
 // 场景配置
 
 
@@ -107,7 +113,7 @@ static long long now_ms(void) {
 static int effective_mode_snapshot(void) {
     pthread_mutex_lock(&g_lock);
     int m = mode_code;
-    if (m != 11 && stages_n > 0 && stages_on) {
+    if (m != 11 && !work_mode_on && stages_n > 0 && stages_on) {
         int idx = g_stage_idx;
         if (idx >= 0 && idx < stages_n) m = st_mode[idx];
     }
@@ -241,8 +247,8 @@ static void write_status(void) {
     if (fd < 0) return;
     char buf[512];
     int n = snprintf(buf, sizeof(buf),
-                     "{\"scene\":\"%s\",\"mode\":%d,\"stages\":%d,\"attached\":%d,\"apply_ok\":%d,\"errno\":%d,\"pid\":%d,\"fw\":\"%s\",\"last_ok\":%lld,\"ts\":%lld}\n",
-                     sc, mode_code, nstages, g_attached ? 1 : 0,
+                     "{\"scene\":\"%s\",\"mode\":%d,\"type\":%d,\"stages\":%d,\"attached\":%d,\"apply_ok\":%d,\"errno\":%d,\"pid\":%d,\"fw\":\"%s\",\"last_ok\":%lld,\"ts\":%lld}\n",
+                     sc, mode_code, g_last_type, nstages, g_attached ? 1 : 0,
                      g_apply_ok ? 1 : 0, g_apply_errno, (int)getpid(), g_fw,
                      g_last_ok_ts, now_ms());
     if (write(fd, buf, n) != n) { close(fd); unlink(tmp); return; }
@@ -255,6 +261,7 @@ static int apply_light(int mode, uint32_t c[4], int period) {
     if (mode == 11) {
         uint32_t z[4] = { 0, 0, 0, 0 };
         int tz[4] = { 0, 0, 0, 0 };
+        g_last_type = 0;
         int r = send_packet(0, z, 0, tz, 0, -1);
         int s = -1;
         if (g_fd >= 0) s = ioctl(g_fd, CMD_STOP, NULL);
@@ -280,27 +287,48 @@ static int apply_light(int mode, uint32_t c[4], int period) {
         if (b > 200) b = 200;
         cc[i] = (c[i] & 0xFF000000u) | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
     }
-    int r;
+    int type = 3;
+    int tt = 0x7FFFFFFF;
+    int tz[4] = { 0, 0, 0, 0 };
+    int log_period = 0;
+    const char *kind = "breathe";
     if (mode == 0 || mode == 7) {
         // 常亮：type 0 单次下发（实测可长时间保持）
-        int tz[4] = { 1000, 0, 1000, 0 };
-        r = send_packet(0, cc, 0, tz, 0x7FFFFFFF, -1);
-        if (r == 0) fprintf(stderr, "[apply] const\n");
+        type = 0;
+        tz[0] = 1000; tz[1] = 0; tz[2] = 1000; tz[3] = 0;
+        kind = "const";
     } else if (mode == 5 || mode == 6 || mode == 10) {
         // 流光/跑马：官方实测 type 5 + t=(0,period,0,0) + totalTime=0
         int pp = period >= 300 ? period : 5000;
-        int tz[4] = { 0, pp, 0, 0 };
-        r = send_packet(5, cc, 0, tz, 0, -1);
-        if (r == 0) fprintf(stderr, "[apply] flowing period=%d\n", pp);
+        type = 5;
+        tt = 0;
+        tz[0] = 0; tz[1] = pp; tz[2] = 0; tz[3] = 0;
+        log_period = pp;
+        kind = "flowing";
     } else {
         // 呼吸/心跳/脉冲/闪烁：type 3 marquee 四段等分（四色渐变）
         int p = period >= 300 ? period : 2000;
         if (mode == 2) p = 1200;
         else if (mode == 3) p = 900;
         else if (mode == 4) p = 500;
-        int tz[4] = { p / 4, p / 4, p / 4, p / 4 };
-        r = send_packet(3, cc, 0, tz, 0x7FFFFFFF, -1);
-        if (r == 0) fprintf(stderr, "[apply] breathe period=%d\n", p);
+        type = 3;
+        tz[0] = p / 4; tz[1] = p / 4; tz[2] = p / 4; tz[3] = p / 4;
+        log_period = p;
+        kind = "breathe";
+    }
+
+    // 开发界面选官方 type 时只换 type；上面的时间模板不变。
+    if (work_mode_on) type = work_mode;
+    g_last_type = type;
+    int r = send_packet(type, cc, 0, tz, tt, -1);
+    if (r == 0) {
+        if (work_mode_on) {
+            fprintf(stderr, "[apply] official type=%d (mode=%d)\n", type, mode);
+        } else if (!strcmp(kind, "const")) {
+            fprintf(stderr, "[apply] const\n");
+        } else {
+            fprintf(stderr, "[apply] %s period=%d\n", kind, log_period);
+        }
     }
     return r;
 }
@@ -314,8 +342,9 @@ static void apply_effective(const char *why) {
     int period = speed_ms >= 300 ? speed_ms : 2000;
     const char *tag = "base";
 
-    // 顶部光环开关关掉（mode=11）就全灭；多段总开关关掉时也不覆盖
-    if (mode_code != 11 && stages_n > 0 && stages_on) {
+    // 顶部光环开关关掉（mode=11）就全灭；多段总开关关掉时也不覆盖。
+    // 官方 WorkMode 覆盖时忽略多段，保留基础效果的颜色/时序模板。
+    if (mode_code != 11 && !work_mode_on && stages_n > 0 && stages_on) {
         if (g_stage_idx >= stages_n) g_stage_idx = 0;
         mode = st_mode[g_stage_idx];
         for (int i = 0; i < 4; i++) base[i] = st_color[g_stage_idx];
@@ -323,9 +352,10 @@ static void apply_effective(const char *why) {
     }
 
     char fp[160];
-    snprintf(fp, sizeof(fp), "%s|%d|%08X%08X%08X%08X|%d|%d,%d,%d,%d|%d,%d",
+    snprintf(fp, sizeof(fp), "%s|%d|%08X%08X%08X%08X|%d|%d,%d,%d,%d|%d,%d|wm=%d:%d",
              tag, mode, base[0], base[1], base[2], base[3], period,
-             bright[0], bright[1], bright[2], bright[3], amp, u18_ms);
+             bright[0], bright[1], bright[2], bright[3], amp, u18_ms,
+             work_mode_on, work_mode);
     // 指纹相同也可能被外部断电；读取 effect 是安全的（绝不碰 reg）。
     if (mode != 11) {
         char eff[32];
@@ -481,6 +511,10 @@ static int load_prefs_once(void) {
     amp = parse_int(buf, "amp", 100);
     if (amp < 0) amp = 0;
     if (amp > 100) amp = 100;
+    work_mode_on = parse_int(buf, "work_mode_on", 0) ? 1 : 0;
+    work_mode = parse_int(buf, "work_mode", 0);
+    if (work_mode < 0) work_mode = 0;
+    if (work_mode > 10) work_mode = 10;
     if (speed_ms >= 100) { t1 = speed_ms; t3 = speed_ms; }
 
     int old_n = stages_n;

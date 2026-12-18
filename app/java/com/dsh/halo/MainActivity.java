@@ -22,6 +22,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -48,6 +49,13 @@ public class MainActivity extends Activity {
     private static final String[] EFF_NAME = {"常亮", "呼吸", "心跳", "脉冲", "闪烁", "流光", "跑马", "关闭"};
     private static final String[] EFF_DESC = {"恒亮", "明暗", "双跳", "闪光", "频闪", "相位", "绕圈", "全灭"};
 
+    // 官方 vendor HAL 的 WorkMode 枚举共有 0–10 这 11 个编号。
+    // App 里默认叫 Type 0…Type 10，名字可自定义；编号原样下发。
+    private final String[] workModeNames = {
+            "Type 0", "Type 1", "Type 2", "Type 3", "Type 4", "Type 5",
+            "Type 6", "Type 7", "Type 8", "Type 9", "Type 10"
+    };
+
     private Ui ui;
     private SharedPreferences sp;
 
@@ -60,6 +68,8 @@ public class MainActivity extends Activity {
     private int amp = 100;
     private int brightAll = 100;
     private int u18ms = 0;
+    private boolean workModeOn = false;
+    private int workMode = 0;
     private boolean advOpen = false;
     private boolean tourRunning = false;
     private boolean stageLoop = true;
@@ -528,6 +538,24 @@ public class MainActivity extends Activity {
         card.addView(effRow, ui.lp(-1, -2, 10, 0));
         buildEffects();
 
+        TextView plus = ui.text("+", 24f, Ui.SUB);
+        plus.setGravity(Gravity.CENTER);
+        plus.setTypeface(Ui.MEDIUM);
+        plus.setContentDescription("官方 type 0 到 10");
+        GradientDrawable plusBg = new GradientDrawable();
+        plusBg.setColor(0xFF17171C);
+        plusBg.setCornerRadius(ui.dp(14));
+        plusBg.setStroke(ui.dp(1), Ui.LINE);
+        plus.setBackground(plusBg);
+        plus.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showTypeDev();
+            }
+        });
+        attachTap(plus, Haptics.MEDIUM);
+        card.addView(plus, ui.lp(-1, ui.dp(46), 8, 0));
+
         card.addView(ui.divider());
 
         LinearLayout sHead = new LinearLayout(this);
@@ -607,6 +635,147 @@ public class MainActivity extends Activity {
         return card;
     }
 
+    /** 点“+”进入开发界面：官方 0–10 全部 type，默认名 Type N，可逐个改名。 */
+    private void showTypeDev() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(6));
+
+        TextView notice = ui.text(
+                "这是从官方接口里扒出来的所有 type。开发者没有逐一试过，可以自行探索。\n"
+                        + "点一下即可切换，右侧可以改名称。",
+                11.5f, Ui.SUB);
+        notice.setLineSpacing(0, 1.1f);
+        notice.setBackground(ui.round(0xFF1B1B21, 14));
+        notice.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+        box.addView(notice);
+
+        final LinearLayout[] rows = new LinearLayout[11];
+        final TextView[] nameViews = new TextView[11];
+        for (int t = 0; t <= 10; t++) {
+            final int type = t;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(ui.dp(12), ui.dp(9), ui.dp(8), ui.dp(9));
+            row.setBackground(cellBg(workModeOn && workMode == type));
+
+            TextView num = ui.text(String.valueOf(type), 13f, Ui.SUB);
+            num.setTypeface(Ui.MEDIUM);
+            num.setGravity(Gravity.CENTER);
+            row.addView(num, new LinearLayout.LayoutParams(ui.dp(28), -2));
+
+            LinearLayout nameBox = new LinearLayout(this);
+            nameBox.setOrientation(LinearLayout.VERTICAL);
+            TextView name = ui.text(workModeName(type), 13.5f, Ui.TEXT);
+            name.setTypeface(Ui.MEDIUM);
+            nameBox.addView(name);
+            row.addView(nameBox, new LinearLayout.LayoutParams(0, -2, 1f));
+            nameViews[type] = name;
+            rows[type] = row;
+
+            TextView rename = ui.text("改名", 11.5f, Ui.SUB);
+            rename.setPadding(ui.dp(10), ui.dp(8), ui.dp(8), ui.dp(8));
+            rename.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    renameWorkMode(type, nameViews[type]);
+                }
+            });
+            row.addView(rename);
+
+            attachTap(row, Haptics.LIGHT);
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    applyWorkMode(type);
+                    for (int i = 0; i <= 10; i++) {
+                        rows[i].setBackground(cellBg(workModeOn && workMode == i));
+                    }
+                }
+            });
+
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.topMargin = ui.dp(6);
+            box.addView(row, lp);
+        }
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box, new ViewGroup.LayoutParams(-1, -2));
+        new AlertDialog.Builder(this)
+                .setTitle("开发 · 官方 Type")
+                .setView(sv)
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    /** 选中一个官方 type，交给执行器原样下发。 */
+    private void applyWorkMode(int type) {
+        stopTour();
+        pauseStagesForManual();
+        if (mode == 11) mode = lastMode;
+        workMode = type;
+        workModeOn = true;
+        save();
+        refreshAll();
+    }
+
+    private String workModeName(int type) {
+        if (type < 0 || type > 10) return "Type 0";
+        String n = workModeNames[type];
+        if (n == null || n.trim().length() == 0) return "Type " + type;
+        return n.trim();
+    }
+
+    private String workModeLabel() {
+        String n = workModeName(workMode);
+        String d = "Type " + workMode;
+        return n.equals(d) ? d : d + " · " + n;
+    }
+
+    private void renameWorkMode(final int type, final TextView label) {
+        final EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setText(workModeName(type));
+        input.setSelectAllOnFocus(true);
+        input.setHint("Type " + type);
+        input.setHintTextColor(Ui.FAINT);
+        input.setTextSize(14f);
+        input.setTextColor(Ui.TEXT);
+        input.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
+        input.setBackground(ui.round(0xFF17171C, 12));
+
+        LinearLayout box = new LinearLayout(this);
+        box.setPadding(ui.dp(18), ui.dp(10), ui.dp(18), 0);
+        box.addView(input);
+
+        final AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle("改名称 · Type " + type)
+                .setView(box)
+                .setPositiveButton("保存", null)
+                .setNegativeButton("取消", null)
+                .create();
+        d.show();
+        d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        String n = input.getText().toString().trim();
+                        if (n.length() == 0) n = "Type " + type;
+                        if (n.length() > 20) {
+                            Toast.makeText(MainActivity.this, "名称最多 20 个字",
+                                    Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        workModeNames[type] = n;
+                        label.setText(n);
+                        save();
+                        refreshAll();
+                        d.dismiss();
+                    }
+                });
+    }
+
     private View stageCard() {
         LinearLayout card = ui.card();
 
@@ -621,10 +790,15 @@ public class MainActivity extends Activity {
         stageOnChip.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                stagesOn = !stagesOn;
+                boolean turningOn = !stagesOn;
+                if (turningOn && workModeOn) {
+                    workModeOn = false;
+                    Toast.makeText(MainActivity.this, "已退出官方类型覆盖", Toast.LENGTH_SHORT).show();
+                }
+                stagesOn = turningOn;
                 if (stagesOn) stopTour();
-                updateStageOnChip();
                 save();
+                refreshAll();
             }
         });
         attachTap(stageOnChip, Haptics.LIGHT);
@@ -668,9 +842,9 @@ public class MainActivity extends Activity {
                 stopTour();
                 stages.add(new Stage(1, cols[0], 2000));
                 stagesOn = true;
-                updateStageOnChip();
+                workModeOn = false;
                 save();
-                buildStages();
+                refreshAll();
             }
         });
         attachTap(add, Haptics.MEDIUM);
@@ -787,6 +961,7 @@ public class MainActivity extends Activity {
                     public void onClick(View v) {
                         stopTour();
                         pauseStagesForManual();
+                        workModeOn = false;
                         mode = EFF_MODE[idx];
                         if (mode != 11) lastMode = mode;
                         save();
@@ -826,14 +1001,20 @@ public class MainActivity extends Activity {
             for (int c = 0; c < line.getChildCount(); c++) {
                 LinearLayout cell = (LinearLayout) line.getChildAt(c);
                 int idx = r * 4 + c;
-                boolean on = idx < EFF_MODE.length && EFF_MODE[idx] == mode;
+                boolean on = idx < EFF_MODE.length && !workModeOn && EFF_MODE[idx] == mode;
                 cell.setBackground(cellBg(on));
                 TextView n = (TextView) cell.getChildAt(0);
                 n.setTextColor(on ? 0xFFFFFFFF : Ui.TEXT);
             }
         }
         if (effCurrent != null) {
-            effCurrent.setText(mode == 11 ? "已关闭" : EFF_NAME[idxOf(mode)]);
+            if (mode == 11) {
+                effCurrent.setText("已关闭");
+            } else if (workModeOn) {
+                effCurrent.setText(workModeLabel());
+            } else {
+                effCurrent.setText(EFF_NAME[idxOf(mode)]);
+            }
         }
     }
 
@@ -1037,6 +1218,7 @@ public class MainActivity extends Activity {
         }
         tourRunning = true;
         pauseStagesForManual();
+        workModeOn = false;
         save();
         tourBtn.setText("停止试听");
         styleChip(tourBtn, true);
@@ -1241,6 +1423,17 @@ public class MainActivity extends Activity {
         brightAll = Math.max(1, Math.min(100, brightAll));
         u18ms = Math.max(0, Math.min(3000, readInt("u18", 0)));
 
+        workModeOn = readInt("work_mode_on", 0) != 0;
+        workMode = Math.max(0, Math.min(10, readInt("work_mode", 0)));
+        for (int i = 0; i <= 10; i++) {
+            String n = sp.getString("work_mode_name_" + i, "");
+            if (n == null) continue;
+            n = n.trim();
+            if (n.length() == 0) continue;
+            if (n.length() > 20) n = n.substring(0, 20);
+            workModeNames[i] = n;
+        }
+
         for (int i = 0; i < 4; i++) {
             cols[i] = readInt("p" + i, cols[i]);
             bright[i] = Math.max(1, Math.min(100, readInt("b" + i, brightAll)));
@@ -1295,6 +1488,11 @@ public class MainActivity extends Activity {
         e.putInt("amp", amp);
         e.putInt("bright", brightAll);
         e.putInt("u18", u18ms);
+        e.putInt("work_mode_on", workModeOn ? 1 : 0);
+        e.putInt("work_mode", workMode);
+        for (int i = 0; i <= 10; i++) {
+            e.putString("work_mode_name_" + i, workModeName(i));
+        }
         e.putInt("p0", cols[0]);
         e.putInt("p1", cols[1]);
         e.putInt("p2", cols[2]);
@@ -1336,6 +1534,7 @@ public class MainActivity extends Activity {
 
     private String capText() {
         if (mode == 11) return "已关闭 · 光环熄灭";
+        if (workModeOn) return "官方 " + workModeLabel() + " · 预览沿用原模式";
         return EFF_NAME[idxOf(mode)] + " · " + speedText();
     }
 
