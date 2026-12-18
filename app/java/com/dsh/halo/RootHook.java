@@ -153,40 +153,4 @@ public final class RootHook {
         }
     }
 
-    /** 诊断：把设备、节点、执行器日志抓成一屏，给用户截图反馈。 */
-    public static String diag(Context c) {
-        String su = findSu();
-        if (su == null) {
-            return "没有找到 su：请先在面具里给本应用授权。";
-        }
-        try {
-            String cmd = "echo '== 机型 =='; getprop ro.product.model; getprop ro.build.display.id; getprop ro.build.version.release; "
-                    + "echo '== 进程 =='; ps -A -o PID,NAME | grep -E 'halo_hook_pub|vlight-service'; "
-                    + "echo '== 灯节点 =='; ls -l /dev/vlight 2>&1; ls /sys/class/leds/aw22xxx_led/ 2>&1; "
-                    + "cat /sys/class/leds/aw22xxx_led/effect 2>&1; cat /sys/class/leds/aw22xxx_led/brightness 2>&1; "
-                    + "echo '== filter =='; cat /data/adb/monster_halo_pub/filter 2>&1; "
-                    + "echo '== selinux =='; getenforce; cat /proc/$(pidof halo_hook_pub)/attr/current 2>&1; "
-                    + "grep -E '^(Uid|Gid|Cap)' /proc/$(pidof halo_hook_pub)/status 2>&1; "
-                    + "ls -lZ /dev/vlight 2>&1; dmesg | grep -i avc | tail -12 2>&1; "
-                    + "echo '== 日志头 =='; head -20 /data/adb/monster_halo_pub/hook17.log 2>&1; "
-                    + "echo '== 日志尾 =='; tail -60 /data/adb/monster_halo_pub/hook17.log 2>&1; "
-                    + "echo '== aw22驱动 =='; dmesg | grep -i aw22 | tail -8 2>&1; "
-                    + "echo '== prefs =='; cat /data/user/0/com.dsh.halo.pub/shared_prefs/halo.xml 2>&1; "
-                    + "echo '== 状态文件 =='; ls -l /storage/emulated/0/Android/data/com.dsh.halo.pub/files/halo_status.json 2>&1; "
-                    + "cat /storage/emulated/0/Android/data/com.dsh.halo.pub/files/halo_status.json 2>&1";
-            Process p = Runtime.getRuntime().exec(new String[]{su, "-c", cmd});
-            BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()));
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = r.readLine()) != null) sb.append(line).append('\n');
-            r.close();
-            BufferedReader ex = new BufferedReader(new InputStreamReader(p.getErrorStream()));
-            while ((line = ex.readLine()) != null) sb.append(line).append('\n');
-            ex.close();
-            p.waitFor();
-            return sb.toString();
-        } catch (Throwable t) {
-            return "诊断失败：" + t.getMessage();
-        }
-    }
 }

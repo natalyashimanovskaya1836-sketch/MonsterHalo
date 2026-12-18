@@ -7,12 +7,8 @@ package com.dsh.halo;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.ClipData;
-import android.content.ClipboardManager;
-import android.content.Context;
 import android.content.DialogInterface;
 import android.content.SharedPreferences;
-import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -55,6 +51,10 @@ public class MainActivity extends Activity {
             "Type 0", "Type 1", "Type 2", "Type 3", "Type 4", "Type 5",
             "Type 6", "Type 7", "Type 8", "Type 9", "Type 10"
     };
+    // 每个官方 type 可以有一份独立的四灯时序；保存后成为效果区里的自定义模块。
+    private static final int[] WORK_TIMING_DEFAULT = {250, 500, 750, 1000};
+    private final int[][][] workTiming = new int[11][4][5];
+    private final boolean[] workTimingOn = new boolean[11];
 
     private Ui ui;
     private SharedPreferences sp;
@@ -291,47 +291,6 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private void showDiag() {
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                final String out = RootHook.diag(MainActivity.this);
-                uiThread.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (isFinishing() || isDestroyed()) return;
-                        ScrollView sv = new ScrollView(MainActivity.this);
-                        TextView tv = new TextView(MainActivity.this);
-                        tv.setText(out);
-                        tv.setTextSize(11f);
-                        tv.setTextColor(0xFFCCCCCC);
-                        tv.setTypeface(Typeface.MONOSPACE);
-                        tv.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
-                        sv.addView(tv, new ViewGroup.LayoutParams(-1, -2));
-                        new AlertDialog.Builder(MainActivity.this)
-                                .setTitle("诊断信息")
-                                .setView(sv)
-                                .setPositiveButton("关闭", null)
-                                .setNeutralButton("复制", new DialogInterface.OnClickListener() {
-                                    @Override
-                                    public void onClick(DialogInterface d, int w) {
-                                        try {
-                                            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                                            if (cm != null) {
-                                                cm.setPrimaryClip(ClipData.newPlainText("monster_halo_diag", out));
-                                                Toast.makeText(MainActivity.this, "已复制到剪贴板", Toast.LENGTH_SHORT).show();
-                                            }
-                                        } catch (Throwable ignored) {
-                                        }
-                                    }
-                                })
-                                .show();
-                    }
-                });
-            }
-        }).start();
-    }
-
     private void buildUi() {
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(Ui.BG);
@@ -393,18 +352,6 @@ public class MainActivity extends Activity {
         advPanel.setPadding(0, ui.dp(14), 0, 0);
         root.addView(advPanel, ui.lp(-1, -2, 0, 0));
         buildAdvanced();
-
-        TextView diagBtn = ui.chip("诊断信息", false);
-        diagBtn.setTextSize(12f);
-        diagBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showDiag();
-            }
-        });
-        attachTap(diagBtn, Haptics.LIGHT);
-        root.addView(diagBtn, ui.lp(-1, ui.dp(44), 0, 0));
-
 
         LinearLayout foot = new LinearLayout(this);
         foot.setOrientation(LinearLayout.VERTICAL);
@@ -643,7 +590,7 @@ public class MainActivity extends Activity {
 
         TextView notice = ui.text(
                 "这是从官方接口里扒出来的所有 type。开发者没有逐一试过，可以自行探索。\n"
-                        + "点一下即可切换，右侧可以改名称。",
+                        + "点一下即可切换；右侧可以改名、调时序。保存时序后会在效果区生成一个同名模块。",
                 11.5f, Ui.SUB);
         notice.setLineSpacing(0, 1.1f);
         notice.setBackground(ui.round(0xFF1B1B21, 14));
@@ -674,8 +621,18 @@ public class MainActivity extends Activity {
             nameViews[type] = name;
             rows[type] = row;
 
+            TextView timing = ui.text("时序", 11.5f, Ui.SUB);
+            timing.setPadding(ui.dp(8), ui.dp(8), ui.dp(6), ui.dp(7));
+            timing.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    editWorkTiming(type);
+                }
+            });
+            row.addView(timing);
+
             TextView rename = ui.text("改名", 11.5f, Ui.SUB);
-            rename.setPadding(ui.dp(10), ui.dp(8), ui.dp(8), ui.dp(8));
+            rename.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(7));
             rename.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -731,6 +688,137 @@ public class MainActivity extends Activity {
         String n = workModeName(workMode);
         String d = "Type " + workMode;
         return n.equals(d) ? d : d + " · " + n;
+    }
+
+    private void initWorkTimingDefaults() {
+        for (int t = 0; t <= 10; t++) {
+            for (int lamp = 0; lamp < 4; lamp++) {
+                for (int j = 0; j < 4; j++) {
+                    workTiming[t][lamp][j] = WORK_TIMING_DEFAULT[lamp];
+                }
+                workTiming[t][lamp][4] = 0;
+            }
+            workTimingOn[t] = false;
+        }
+    }
+
+    private String formatLampTiming(int[] t) {
+        return t[0] + "," + t[1] + "," + t[2] + "," + t[3] + "," + t[4];
+    }
+
+    private String formatWorkTiming(int type) {
+        StringBuilder sb = new StringBuilder();
+        for (int lamp = 0; lamp < 4; lamp++) {
+            if (lamp > 0) sb.append(';');
+            sb.append(formatLampTiming(workTiming[type][lamp]));
+        }
+        return sb.toString();
+    }
+
+    private boolean parseLampTiming(String s, int[] out) {
+        if (s == null) return false;
+        String[] f = s.trim().split("\\s*,\\s*");
+        if (f.length != 5) return false;
+        try {
+            for (int i = 0; i < 5; i++) {
+                int v = Integer.parseInt(f[i]);
+                if (v < 0 || v > 60000) return false;
+                out[i] = v;
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean parseWorkTiming(String s, int[][] out) {
+        if (s == null) return false;
+        String[] rows = s.trim().split(";");
+        if (rows.length != 4) return false;
+        for (int lamp = 0; lamp < 4; lamp++) {
+            if (!parseLampTiming(rows[lamp], out[lamp])) return false;
+        }
+        return true;
+    }
+
+    /** 每个官方 type 一份四灯时序；保存后刷新效果区，同 type 只保留一个模块。 */
+    private void editWorkTiming(final int type) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(ui.dp(18), ui.dp(12), ui.dp(18), ui.dp(4));
+
+        box.addView(ui.text(
+                "四灯分开填，每行 t1,t2,t3,t4,u18（毫秒，0–60000）。"
+                        + "保存后会生成一个模块，名称沿用当前名称。",
+                11f, Ui.FAINT));
+
+        final EditText[] inputs = new EditText[4];
+        for (int lamp = 0; lamp < 4; lamp++) {
+            box.addView(ui.text("灯 " + (lamp + 1), 11.5f, Ui.SUB),
+                    ui.lp(-1, -2, 9, 0));
+            EditText e = new EditText(this);
+            e.setSingleLine(true);
+            e.setTextSize(13f);
+            e.setTextColor(Ui.TEXT);
+            e.setHintTextColor(Ui.FAINT);
+            e.setHint("t1,t2,t3,t4,u18");
+            e.setText(formatLampTiming(workTiming[type][lamp]));
+            e.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
+            e.setBackground(ui.round(0xFF17171C, 10));
+            inputs[lamp] = e;
+            box.addView(e, ui.lp(-1, -2, 4, 0));
+        }
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box, new ViewGroup.LayoutParams(-1, -2));
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("时序 · Type " + type)
+                .setView(sv)
+                .setPositiveButton("保存", null)
+                .setNegativeButton("取消", null);
+        if (workTimingOn[type]) b.setNeutralButton("移除模块", null);
+        final AlertDialog d = b.create();
+        d.show();
+
+        if (workTimingOn[type]) {
+            d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            workTimingOn[type] = false;
+                            if (workModeOn && workMode == type) workModeOn = false;
+                            save();
+                            refreshAll();
+                            Toast.makeText(MainActivity.this, "已移除模块", Toast.LENGTH_SHORT).show();
+                            d.dismiss();
+                        }
+                    });
+        }
+        d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        int[][] tmp = new int[4][5];
+                        for (int lamp = 0; lamp < 4; lamp++) {
+                            if (!parseLampTiming(inputs[lamp].getText().toString(), tmp[lamp])) {
+                                Toast.makeText(MainActivity.this,
+                                        "灯 " + (lamp + 1) + " 格式应为 t1,t2,t3,t4,u18，范围 0–60000",
+                                        Toast.LENGTH_SHORT).show();
+                                return;
+                            }
+                        }
+                        for (int lamp = 0; lamp < 4; lamp++) {
+                            System.arraycopy(tmp[lamp], 0, workTiming[type][lamp], 0, 5);
+                        }
+                        workTimingOn[type] = true;
+                        save();
+                        refreshAll();
+                        Toast.makeText(MainActivity.this,
+                                "已保存时序并添加模块：" + workModeName(type),
+                                Toast.LENGTH_SHORT).show();
+                        d.dismiss();
+                    }
+                });
     }
 
     private void renameWorkMode(final int type, final TextView label) {
@@ -933,39 +1021,69 @@ public class MainActivity extends Activity {
     private void buildEffects() {
         effRow.removeAllViews();
         int per = 4;
-        int rows = (EFF_MODE.length + per - 1) / per;
+        int customCount = 0;
+        for (int t = 0; t <= 10; t++) if (workTimingOn[t]) customCount++;
+        int total = EFF_MODE.length + customCount;
+        int rows = (total + per - 1) / per;
         for (int r = 0; r < rows; r++) {
             LinearLayout line = new LinearLayout(this);
             line.setOrientation(LinearLayout.HORIZONTAL);
             for (int c = 0; c < per; c++) {
-                final int idx = r * per + c;
-                if (idx >= EFF_MODE.length) break;
+                int idx = r * per + c;
+                if (idx >= total) {
+                    View blank = new View(this);
+                    LinearLayout.LayoutParams lp =
+                            new LinearLayout.LayoutParams(0, ui.dp(60), 1f);
+                    int m = ui.dp(3);
+                    lp.setMargins(m, m, m, m);
+                    line.addView(blank, lp);
+                    continue;
+                }
+
+                boolean custom = idx >= EFF_MODE.length;
+                int customType = -1;
+                if (custom) {
+                    int nth = idx - EFF_MODE.length;
+                    for (int t = 0; t <= 10; t++) {
+                        if (!workTimingOn[t]) continue;
+                        if (nth == 0) { customType = t; break; }
+                        nth--;
+                    }
+                }
+                final int cellMode = custom ? 100 + customType : EFF_MODE[idx];
+                String cellName = custom ? workModeName(customType) : EFF_NAME[idx];
+                String cellDesc = custom ? "自定义" : EFF_DESC[idx];
 
                 LinearLayout cell = new LinearLayout(this);
                 cell.setOrientation(LinearLayout.VERTICAL);
                 cell.setGravity(Gravity.CENTER);
                 cell.setPadding(ui.dp(2), ui.dp(9), ui.dp(2), ui.dp(8));
+                cell.setTag(Integer.valueOf(cellMode));
 
-                TextView n = ui.text(EFF_NAME[idx], 13f, Ui.TEXT);
+                TextView n = ui.text(cellName, 13f, Ui.TEXT);
                 n.setTypeface(Ui.MEDIUM);
                 n.setGravity(Gravity.CENTER);
                 cell.addView(n);
 
-                TextView d = ui.text(EFF_DESC[idx], 9.5f, Ui.FAINT);
+                TextView d = ui.text(cellDesc, 9.5f, Ui.FAINT);
                 d.setGravity(Gravity.CENTER);
                 cell.addView(d, ui.lp(-2, -2, 3, 0));
 
-                attachTap(cell, idx == EFF_MODE.length - 1 ? Haptics.HEAVY : Haptics.LIGHT);
+                attachTap(cell, cellMode == 11 ? Haptics.HEAVY : Haptics.LIGHT);
                 cell.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        stopTour();
-                        pauseStagesForManual();
-                        workModeOn = false;
-                        mode = EFF_MODE[idx];
-                        if (mode != 11) lastMode = mode;
-                        save();
-                        refreshAll();
+                        if (cellMode >= 100) {
+                            applyWorkMode(cellMode - 100);
+                        } else {
+                            stopTour();
+                            pauseStagesForManual();
+                            workModeOn = false;
+                            mode = cellMode;
+                            if (mode != 11) lastMode = mode;
+                            save();
+                            refreshAll();
+                        }
                     }
                 });
 
@@ -999,9 +1117,18 @@ public class MainActivity extends Activity {
         for (int r = 0; r < effRow.getChildCount(); r++) {
             LinearLayout line = (LinearLayout) effRow.getChildAt(r);
             for (int c = 0; c < line.getChildCount(); c++) {
-                LinearLayout cell = (LinearLayout) line.getChildAt(c);
-                int idx = r * 4 + c;
-                boolean on = idx < EFF_MODE.length && !workModeOn && EFF_MODE[idx] == mode;
+                View child = line.getChildAt(c);
+                if (!(child instanceof LinearLayout)) continue;
+                LinearLayout cell = (LinearLayout) child;
+                Object tag = cell.getTag();
+                if (!(tag instanceof Integer)) continue;
+                int cellMode = ((Integer) tag).intValue();
+                boolean on;
+                if (cellMode >= 100) {
+                    on = workModeOn && mode != 11 && workMode == cellMode - 100;
+                } else {
+                    on = !workModeOn && cellMode == mode;
+                }
                 cell.setBackground(cellBg(on));
                 TextView n = (TextView) cell.getChildAt(0);
                 n.setTextColor(on ? 0xFFFFFFFF : Ui.TEXT);
@@ -1407,6 +1534,7 @@ public class MainActivity extends Activity {
     }
 
     private void load() {
+        initWorkTimingDefaults();
         mode = readInt("mode", 0);
         boolean ok = false;
         for (int m : EFF_MODE) if (m == mode) ok = true;
@@ -1432,6 +1560,14 @@ public class MainActivity extends Activity {
             if (n.length() == 0) continue;
             if (n.length() > 20) n = n.substring(0, 20);
             workModeNames[i] = n;
+        }
+        int[][] parsedTiming = new int[4][5];
+        for (int i = 0; i <= 10; i++) {
+            if (!parseWorkTiming(sp.getString("work_timing_" + i, ""), parsedTiming)) continue;
+            for (int lamp = 0; lamp < 4; lamp++) {
+                System.arraycopy(parsedTiming[lamp], 0, workTiming[i][lamp], 0, 5);
+            }
+            workTimingOn[i] = true;
         }
 
         for (int i = 0; i < 4; i++) {
@@ -1492,6 +1628,11 @@ public class MainActivity extends Activity {
         e.putInt("work_mode", workMode);
         for (int i = 0; i <= 10; i++) {
             e.putString("work_mode_name_" + i, workModeName(i));
+            if (workTimingOn[i]) {
+                e.putString("work_timing_" + i, formatWorkTiming(i));
+            } else {
+                e.remove("work_timing_" + i);
+            }
         }
         e.putInt("p0", cols[0]);
         e.putInt("p1", cols[1]);
@@ -1524,7 +1665,7 @@ public class MainActivity extends Activity {
             power.setChecked(mode != 11);
         }
         if (previewCap != null) previewCap.setText(capText());
-        refreshEffects();
+        buildEffects();
         refreshLamps();
         if (speedVal != null) speedVal.setText(speedLabel());
         if (brightVal != null) brightVal.setText(brightAll + "%");
@@ -1534,11 +1675,15 @@ public class MainActivity extends Activity {
 
     private String capText() {
         if (mode == 11) return "已关闭 · 光环熄灭";
+        if (workModeOn && workTimingOn[workMode]) {
+            return workModeLabel() + " · 自定义时序（预览沿用原模式）";
+        }
         if (workModeOn) return "官方 " + workModeLabel() + " · 预览沿用原模式";
         return EFF_NAME[idxOf(mode)] + " · " + speedText();
     }
 
     private String speedText() {
+        if (workModeOn && workTimingOn[workMode]) return "自定义时序";
         if (mode == 2) return "心跳 1.2 秒";
         if (mode == 3) return "脉冲 0.9 秒";
         if (mode == 4) return "闪烁 0.5 秒";
@@ -1552,6 +1697,7 @@ public class MainActivity extends Activity {
     }
 
     private String speedLabel() {
+        if (workModeOn && workTimingOn[workMode]) return "自定义时序";
         if (mode == 2) return "1.2 秒（定速）";
         if (mode == 3) return "0.9 秒（定速）";
         if (mode == 4) return "0.5 秒（定速）";

@@ -2,7 +2,7 @@
 
 > 说明：下文里的路径均为**仓库相对路径**（如 `app/`、`src/`、`docs/`）。本文以对外版（包名 `com.dsh.halo.pub`、执行器 `halo_hook_pub`）为例。
 
-> 写于 2026-12-18 · 对应 versionName 21.12 / versionCode 217
+> 写于 2026-12-18 · 对应 versionName 21.13 / versionCode 218
 > 配套执行器：halo_hook_pub（v15 逻辑）
 > 设备：iQOO 13（V2408A）
 
@@ -113,7 +113,7 @@
 
 关键参数：
 - `--min-sdk-version 26` / `--target-sdk-version 27`
-- `--version-code 217` / `--version-name 21.12`
+- `--version-code 218` / `--version-name 21.13`
 - 签名 v1 + v2（apksigner 默认还会带 v3）
 - `build-hook.sh` 编译后会检查 ELF 架构，x86 结果不会覆盖执行器资产
 
@@ -130,7 +130,7 @@ pm install -r -t /data/local/tmp/h.apk
 
 ```
 app/java/com/dsh/halo/
-├─ MainActivity.java   约 1600 行，界面 + 数据层
+├─ MainActivity.java   约 1700 行，界面 + 数据层
 ├─ Ui.java             视觉底座：颜色、卡片、滑杆、色环、按钮
 ├─ HaloPreview.java    后盖示意预览（抠图 + 四段遮罩 + 动画）
 ├─ ToggleView.java     自绘开关（粉紫渐变胶囊）
@@ -232,6 +232,7 @@ SRC_W = 460, SRC_H = 434
 | `work_mode_on` | 官方 type 覆盖开关（1 开 / 0 关，默认关） |
 | `work_mode` | 官方 WorkMode 编号（0–10） |
 | `work_mode_name_0`…`work_mode_name_10` | 开发界面里各 type 的名称，默认 `Type 0`…`Type 10` |
+| `work_timing_0`…`work_timing_10` | 该 type 的四灯自定义时序，四段 `t1,t2,t3,t4,u18` 用分号隔开；键存在即表示生成模块 |
 | `stages` | 多段，`mode:6位十六进制颜色:ms;...` |
 | `stage_loop` | 是否循环 |
 | `stage_on` | 多段总开关（1 开 / 0 暂停）；手动选效果或开始试听时 App 会自动暂停多段 |
@@ -240,7 +241,7 @@ SRC_W = 460, SRC_H = 434
 
 **保存**：`save()` 不直接写，250ms 防抖后 `doSave()` 一次性 `commit()`，避免拖动滑杆时把文件刷爆。
 
-**加载**：`load()` 防御性 clamp——mode 不在表里就归 0；周期 <300 回默认、>10000 截断；亮度夹 1–100；amp 夹 0–100。
+**加载**：`load()` 防御性 clamp——mode 不在表里就归 0；周期 <300 回默认、>10000 截断；亮度夹 1–100；amp 夹 0–100。加载时先填入测试时序（灯 1–4 的 `t1`–`t4` 为 250/500/750/1000，`u18=0`），再用 `work_timing_<type>` 覆盖；解析成功的 type 标记为有自定义模块。
 
 **多段序列化**：`stages` 字符串，如 `1:FF00AA:2000;5:00FFEE:4000`。执行器用 `strtok_r(";")` + `sscanf("%d:%lx:%d")` 解析。
 
@@ -254,8 +255,9 @@ EFF_DESC = {"恒亮","明暗","双跳","闪光","频闪","相位","绕圈","全�
 
 ### 4.6 交互流程
 
-- **效果网格** 4×2：点一下 → `mode = EFF_MODE[idx]` → `save()` → `refreshAll()`；有多段时会先自动暂停多段
-- **官方 type 开发界面**：8 个模块下方有“+”方框。点开后列出 0–10，默认名称 `Type 0`…`Type 10`，可逐个改名。选中一个编号即启用覆盖；覆盖期间 8 个原有效果不显示为选中，开发界面按当前 type 高亮。提示写明这些编号从官方接口扒出、开发者没有逐一试过、可自行探索。
+- **效果网格**：原有 8 个效果固定为 4×2；有自定义模块时网格会在后面继续排，和原有效果单元格同款。点原有效果 → `workModeOn=false`、`mode=EFF_MODE[idx]`、`save()`、`refreshAll()`；点自定义模块 → 选中对应官方 type。有多段时会先自动暂停多段
+- **官方 type 开发界面**：8 个模块下方有“+”方框。点开后列出 0–10，默认名称 `Type 0`…`Type 10`，每行有“改名”和“时序”。选中一个编号即启用覆盖；覆盖期间原有效果不显示为选中，开发界面按当前 type 高亮。提示写明这些编号从官方接口扒出、开发者没有逐一试过、可自行探索。
+- **自定义时序模块**：时序按四灯分别填 `t1,t2,t3,t4,u18`（0–60000 ms）。未配置时默认填入灯 1–4 的 `t1`–`t4` 分别为 250/500/750/1000、`u18=0`。保存后 `work_timing_<type>` 写入 prefs，该 type 自动成为效果区模块，名称沿用该 type 当前名称；每个 type 对应一个模块，可移除。`+` 开发界面和自定义模块都会让执行器进入官方 type 覆盖。
 - **总开关**：开=恢复 `last_mode`，关=`mode=11` 并记下 `last_mode`；关灯会停止试听
 - **色环**：`buildLamps()` 生成 4 个 `TextView`，背景是"外环描边 + 内芯实色"的 LayerDrawable；点击 → `ColorPicker`
 - **多段**：时间轴色条按毫秒比例分宽，点行进 `AlertDialog` 编辑（效果/时长/颜色），✕ 删除；右上「多段 · 开/关」是总开关，「循环 · 开/关」控制一轮还是反复
@@ -275,7 +277,7 @@ App 每 2 秒读 `getExternalFilesDir()/halo_status.json`：
 - 文件新鲜但没有 `attached` 字段（老执行器）：琥珀点「旧执行器 · 未验证」，不再显示“已连接”
 - 否则 → 灰点「未连接」
 
-执行器每 2 秒写这个文件；`attached` 表示是否真的 ptrace 接管了 `vlight-service`，`apply_ok` 表示最近一次下发是否成功，`type` 是最近一次实际下发的 312 type，`errno` / `pid` / `fw` / `last_ok` 用于诊断。
+执行器每 2 秒写这个文件；`attached` 表示是否真的 ptrace 接管了 `vlight-service`，`apply_ok` 表示最近一次下发是否成功，`type` 是最近一次实际下发的 312 type，`errno` / `pid` / `fw` / `last_ok` 用于排查。
 
 状态文件内容：
 
@@ -308,7 +310,7 @@ watcher 线程：
 2. `stat(prefs)` 比对 `mtime + size + inode`，有变化就置 pending
 3. pending 后等 300ms 防抖
 4. `load_prefs_once()` 读 XML、解析所有字段
-5. `apply_effective()` 算指纹（tag|mode|四色|period|b0-b3|amp|u18|wm=开关:type），和上次一样就直接 return（**绝不重复下发**）
+5. `apply_effective()` 算指纹（tag|mode|四色|period|b0-b3|amp|u18|wm=开关:type|wt=开关和四灯时序），和上次一样就直接 return（**绝不重复下发**）
 6. 多段：`stages` 字符串变化时复位索引/计时；`stage_on` 开且 `mode_code != 11` 时按 `st_ms` 到点切下一段；`stage_loop=0` 走完一轮停在最后一段
 7. 每 2 秒 `write_status()`
 
@@ -370,9 +372,11 @@ watcher 线程：
 
 这些编号是从官方 HAL 枚举里扒出来的；只确认存在这些模式，没有逐一做严谨对比测试。枚举常量名是官方内部命名，不等于 App 现有视觉名称，例如现有“常亮”固定使用 type 0，而枚举 0 叫 `FLASH`。
 
-App 的“效果”卡片里，8 个模块下方有一个“+”方框，点开后进入开发界面。界面列出 Type 0–Type 10，默认名称就是 `Type 0`…`Type 10`，每个都可以改名并存入 `work_mode_name_0`…`work_mode_name_10`。提示写明：这些 type 从官方接口扒出、开发者没有逐一试过、可自行探索。
+App 的“效果”卡片里，8 个模块下方有一个“+”方框，点开后进入开发界面。界面列出 Type 0–Type 10，默认名称就是 `Type 0`…`Type 10`，每个都可以改名并存入 `work_mode_name_0`…`work_mode_name_10`。每行还有“时序”入口：四灯分别填写 `t1,t2,t3,t4,u18`（毫秒，0–60000；四段用分号分隔）。未配置时默认填入测试时序：灯 1–4 的 `t1`–`t4` 分别为 250/500/750/1000，`u18=0`。提示写明：这些 type 从官方接口扒出、开发者没有逐一试过、可自行探索。
 
-选中后 App 写 `work_mode_on=1` 和 `work_mode=<编号>`，执行器在发包时只替换 312 的 `type` 字段，颜色、亮度、`u18` 和当前效果模板生成的时间参数保持不变。覆盖期间执行器忽略多段；App 在选中 type 时会暂停多段，选择原有效果或启用多段会退出覆盖。预览仍然按基础效果模式播放，不代表官方 type 的真实动画。
+保存时序后写入 `work_timing_<type>`，该 type 自动成为一个自定义模块，追加到效果网格里，和原有 8 个模块同款；名称使用该 type 当前名称。每个 type 只对应一个模块，再改时序会更新它，也可以移除。`workModeOn` 仍是统一的“官方 type 覆盖”状态：只选 type 时沿用基础效果的时间模板，选中有自定义时序的模块时改为使用四灯时序。
+
+选中后 App 写 `work_mode_on=1` 和 `work_mode=<编号>`。执行器只替换 312 的 `type` 字段；没有自定义时序时颜色、亮度、`u18` 和当前效果模板生成的时间参数保持不变。有自定义时序时使用四灯 `t1`–`t4/u18`，`totalTime=0x7FFFFFFF`、`repeat=-1`，速度滑杆和全局 `u18` 不参与实际下发。覆盖期间执行器忽略多段；App 在选中 type/模块时会暂停多段，选择原有效果或启用多段会退出覆盖。预览仍然按基础效果模式播放，不代表官方 type 的真实动画。
 
 ### 5.4 亮度与颜色
 
@@ -484,7 +488,8 @@ cd /data/adb/monster_halo_pub && setsid ./halo_hook_pub >hook17.log 2>&1 </dev/n
 
 ## 八、已知限制
 
-- 官方 WorkMode 0–10 只确认编号存在，没有逐一做严谨对比测试；覆盖时只替换 type，时间参数沿用当前预设，实际表现以设备为准
+- 官方 WorkMode 0–10 只确认编号存在，没有逐一做严谨对比测试；有自定义时序时按逐灯时序下发，实际表现以设备为准
+- 自定义 type 模块目前只出现在主效果网格；多段编排和“试听全部效果”仍使用原有 8 个模块
 - 官方 type 的预览仍按基础效果模式播放，不代表官方类型真实动画
 - 流光各 period 的观感没逐个校准（相位表来自官方抓包，能流动，但周期不同观感不同）
 - 多段长时间循环没有做过 24h 稳定性测试

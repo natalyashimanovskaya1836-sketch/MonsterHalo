@@ -78,10 +78,13 @@ static int   speed_ms = 0;
 static int   u18_ms = 0;
 static int   amp = 100;
 
-// 官方 WorkMode 覆盖：App 在“+”开发界面里选 0–10，只覆盖 312 的 type，
-// 其它时间参数仍按原来的效果模式生成。默认关闭，关闭时原有映射不变。
+// 官方 WorkMode 覆盖：App 在“+”开发界面里选 0–10。
+// 没配逐灯时序时只替换 312.type；配了 work_timing_<type> 时改用四灯 t1–t4/u18。
+// 默认关闭，关闭时原有映射不变。
 static int   work_mode_on = 0;
 static int   work_mode = 0;
+static int   work_timing_on = 0;       // 选中的官方 type 是否带自定义逐灯时序
+static int   work_timing[4][5];        // 每灯 t1,t2,t3,t4,u18
 static int   g_last_type = 0;
 
 // 场景配置
@@ -96,7 +99,7 @@ static uint32_t st_color[MAX_STAGES];
 static int st_ms[MAX_STAGES];
 static int stage_loop = 1;
 static int stages_on = 1;    // 多段总开关；App 可在手动选效果/试听时暂停它
-static char g_eff_fp[160] = "";
+static char g_eff_fp[512] = "";
 static long long g_stage_at = 0;
 static int g_stage_idx = 0;
 
@@ -134,7 +137,8 @@ static int enc(int ms, int q8) {
 }
 
 // ---------- 发包 ----------
-static int send_packet(int type, uint32_t c[4], int q8, const int t[4], int tt, int repeat) {
+static int send_packet(int type, uint32_t c[4], int q8,
+                       const int tl[4][4], const int ul[4], int tt, int repeat) {
     if (g_fd < 0) g_fd = open("/dev/vlight", O_RDWR);
     if (g_fd < 0) {
         int e = errno;
@@ -153,11 +157,11 @@ static int send_packet(int type, uint32_t c[4], int q8, const int t[4], int tt, 
         unsigned char *b = P + 8 + 28 * i;
         *(uint32_t *)(b + 0)  = (uint32_t)i;
         *(uint32_t *)(b + 4)  = c[i];
-        *(uint32_t *)(b + 8)  = (uint32_t)enc(t[0], q8);
-        *(uint32_t *)(b + 12) = (uint32_t)enc(t[1], q8);
-        *(uint32_t *)(b + 16) = (uint32_t)enc(t[2], q8);
-        *(uint32_t *)(b + 20) = (uint32_t)enc(t[3], q8);
-        *(uint32_t *)(b + 24) = (uint32_t)enc(u18_ms, q8);
+        *(uint32_t *)(b + 8)  = (uint32_t)enc(tl[i][0], q8);
+        *(uint32_t *)(b + 12) = (uint32_t)enc(tl[i][1], q8);
+        *(uint32_t *)(b + 16) = (uint32_t)enc(tl[i][2], q8);
+        *(uint32_t *)(b + 20) = (uint32_t)enc(tl[i][3], q8);
+        *(uint32_t *)(b + 24) = (uint32_t)enc(ul[i], q8);
     }
     *(uint32_t *)(P + 288) = (uint32_t)tt;
     *(uint32_t *)(P + 292) = (uint32_t)repeat;
@@ -260,9 +264,10 @@ static void write_status(void) {
 static int apply_light(int mode, uint32_t c[4], int period) {
     if (mode == 11) {
         uint32_t z[4] = { 0, 0, 0, 0 };
-        int tz[4] = { 0, 0, 0, 0 };
+        int tl[4][4] = {{0}};
+        int ul[4] = { 0, 0, 0, 0 };
         g_last_type = 0;
-        int r = send_packet(0, z, 0, tz, 0, -1);
+        int r = send_packet(0, z, 0, tl, ul, 0, -1);
         int s = -1;
         if (g_fd >= 0) s = ioctl(g_fd, CMD_STOP, NULL);
         if (r == 0 || s == 0) {
@@ -317,13 +322,23 @@ static int apply_light(int mode, uint32_t c[4], int period) {
         kind = "breathe";
     }
 
-    // 开发界面选官方 type 时只换 type；上面的时间模板不变。
+    // 只选官方 type 时沿用原时间模板；该 type 配了逐灯时序则用它，
+    // totalTime 按实验值固定为 0x7FFFFFFF。
+    int custom = work_mode_on && work_timing_on;
+    int tl[4][4];
+    int ul[4];
+    for (int i = 0; i < 4; i++) {
+        for (int j = 0; j < 4; j++) tl[i][j] = custom ? work_timing[i][j] : tz[j];
+        ul[i] = custom ? work_timing[i][4] : u18_ms;
+    }
     if (work_mode_on) type = work_mode;
+    if (custom) tt = 0x7FFFFFFF;
     g_last_type = type;
-    int r = send_packet(type, cc, 0, tz, tt, -1);
+    int r = send_packet(type, cc, 0, tl, ul, tt, -1);
     if (r == 0) {
         if (work_mode_on) {
-            fprintf(stderr, "[apply] official type=%d (mode=%d)\n", type, mode);
+            fprintf(stderr, "[apply] official type=%d custom=%d (mode=%d)\n",
+                    type, custom, mode);
         } else if (!strcmp(kind, "const")) {
             fprintf(stderr, "[apply] const\n");
         } else {
@@ -351,11 +366,23 @@ static void apply_effective(const char *why) {
         tag = "stage";
     }
 
-    char fp[160];
-    snprintf(fp, sizeof(fp), "%s|%d|%08X%08X%08X%08X|%d|%d,%d,%d,%d|%d,%d|wm=%d:%d",
-             tag, mode, base[0], base[1], base[2], base[3], period,
-             bright[0], bright[1], bright[2], bright[3], amp, u18_ms,
-             work_mode_on, work_mode);
+    char fp[512];
+    int off = snprintf(fp, sizeof(fp),
+                       "%s|%d|%08X%08X%08X%08X|%d|%d,%d,%d,%d|%d,%d|wm=%d:%d|wt=%d",
+                       tag, mode, base[0], base[1], base[2], base[3], period,
+                       bright[0], bright[1], bright[2], bright[3], amp, u18_ms,
+                       work_mode_on, work_mode, work_timing_on);
+    if (off > 0 && work_timing_on) {
+        for (int i = 0; i < 4 && off < (int)sizeof(fp); i++) {
+            int n = snprintf(fp + off, sizeof(fp) - (size_t)off,
+                             "|%d,%d,%d,%d,%d",
+                             work_timing[i][0], work_timing[i][1],
+                             work_timing[i][2], work_timing[i][3],
+                             work_timing[i][4]);
+            if (n < 0) break;
+            off += n;
+        }
+    }
     // 指纹相同也可能被外部断电；读取 effect 是安全的（绝不碰 reg）。
     if (mode != 11) {
         char eff[32];
@@ -455,6 +482,35 @@ static int parse_int_opt(const char *xml, const char *name, int *out) {
     return 1;
 }
 
+// 一灯五个数：t1,t2,t3,t4,u18，单位毫秒；越界钳到 0–60000。
+static int parse_lamp_timing(const char *s, int out[5]) {
+    int a[5];
+    if (!s || sscanf(s, "%d,%d,%d,%d,%d",
+                     &a[0], &a[1], &a[2], &a[3], &a[4]) != 5) return 0;
+    for (int i = 0; i < 5; i++) {
+        if (a[i] < 0) a[i] = 0;
+        if (a[i] > 60000) a[i] = 60000;
+        out[i] = a[i];
+    }
+    return 1;
+}
+
+// App 写 work_timing_<type>：四灯用分号分隔，每灯 t1,t2,t3,t4,u18。
+static int parse_work_timing(const char *s, int out[4][5]) {
+    char buf[512];
+    if (!s || !*s) return 0;
+    snprintf(buf, sizeof(buf), "%s", s);
+    char *save = NULL;
+    char *tok = strtok_r(buf, ";", &save);
+    int lamp = 0;
+    while (tok) {
+        if (lamp >= 4) return 0;
+        if (!parse_lamp_timing(tok, out[lamp])) return 0;
+        lamp++;
+        tok = strtok_r(NULL, ";", &save);
+    }
+    return lamp == 4;
+}
 
 static void parse_stages(const char *s) {
     stages_n = 0;
@@ -515,6 +571,15 @@ static int load_prefs_once(void) {
     work_mode = parse_int(buf, "work_mode", 0);
     if (work_mode < 0) work_mode = 0;
     if (work_mode > 10) work_mode = 10;
+    work_timing_on = 0;
+    if (work_mode_on) {
+        char key[32], ts[512];
+        snprintf(key, sizeof(key), "work_timing_%d", work_mode);
+        ts[0] = 0;
+        if (str_in(buf, key, ts, sizeof(ts)) && parse_work_timing(ts, work_timing)) {
+            work_timing_on = 1;
+        }
+    }
     if (speed_ms >= 100) { t1 = speed_ms; t3 = speed_ms; }
 
     int old_n = stages_n;
